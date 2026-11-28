@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-"""Generate README SVGs from the real host UI renders, without mock screen art.
+"""The README's screen strip (docs/media/melodee-screens.svg) from the real host UI renders, without mock screen art.
 
 Usage: python tools/gen_readme_media.py build/ui_new
-The host renderer and tests/ui_render.py must have produced NIGHT/*.png first.
+The host renderer and tests/ui_render.py must have produced NIGHT/*.png first (UI=renders tests/run_tests.sh).
+The screens are embedded at twice their size, nearest neighbour, so they stay sharp on high-density displays.
+The controls diagram (docs/media/melodee-controls.svg) comes from tools/gen_panel_diagram.py.
 """
 import argparse
 import base64
+import io
 from html import escape
 from pathlib import Path
 
@@ -15,7 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def image(path, x, y, width, height):
-    data = base64.b64encode(path.read_bytes()).decode()
+    from PIL import Image
+    im = Image.open(path).convert("RGB")
+    buf = io.BytesIO()
+    im.resize((im.width * 2, im.height * 2), Image.NEAREST).save(buf, "PNG", optimize=True)
+    data = base64.b64encode(buf.getvalue()).decode()
     return f'<image x="{x}" y="{y}" width="{width}" height="{height}" href="data:image/png;base64,{data}"/>'
 
 
@@ -40,47 +47,10 @@ def generate(renders):
     for i, (name, label) in enumerate((("ref_stage_held", "HOME / selected track"), ("ref_song", "SONG / arrangement"),
                                      ("ref_motion", "MOTION / automation"), ("fx_chorus", "FX / chorus"))):
         x = 28 + 258 * i
-        hero += [image(shots / f"{name}.png", x, 106, 240, 240), text(x, 378, label, 15)]
+        hero += [rect(x - 5, 101, 250, 250, "#050607", 10),   # the LCD's black border
+                 image(shots / f"{name}.png", x, 106, 240, 240), text(x, 378, label, 15)]
     hero.append(text(28, 412, "Screens rendered from the current firmware drawing code", 13, "#a8b2c0"))
     (media / "melodee-screens.svg").write_text(svg(1070, 440, "Current Melodee firmware screens", hero))
-
-    panel = [text(36, 48, "FM-1 controls in Melodee", 27, "#fff"),
-             text(36, 78, "Printed panel labels above; Melodee actions below. Layout is schematic.", 15, "#a8b2c0"),
-             rect(36, 106, 1048, 410, "#30333a", 24), image(shots / "ref_stage_held.png", 318, 156, 240, 240)]
-    for x, y, label, action in ((122,166,"MASTER","Volume"), (232,166,"SELECT","Pages / HOME assignment"),
-                              (122,326,"PRESETS","Sounds"), (232,326,"ALGORITHM","Track")):
-        panel += [f'<circle cx="{x}" cy="{y}" r="24" fill="#111318" stroke="#8c97a6" stroke-width="2"/>',
-                  f'<path d="M{x},{y-20} v12" stroke="#f5ad67" stroke-width="3"/>',
-                  text(x, y+45, label, 12, "#fff", "middle")]
-        if label == "SELECT":
-            panel += [text(x,y+65,"Pages / HOME",12,"#bdc6d3","middle"),text(x,y+81,"assignment",12,"#bdc6d3","middle")]
-        else:
-            panel.append(text(x,y+65,action,12,"#bdc6d3","middle"))
-    for i in range(4):
-        x = 652 + 112 * i
-        panel += [f'<circle cx="{x}" cy="164" r="24" fill="#111318" stroke="#8c97a6" stroke-width="2"/>',
-                  text(x,207,f"KNOB {i+1}",12,"#fff","middle")]
-    panel.append(text(820,229,"The page’s four controls",13,"#bdc6d3","middle"))
-    for row, buttons in enumerate(((("FX","Inserts"),("SCL","Scale / chord"),("ENV","Envelope"),("LFO","LFO / mod"),("EDIT","Engine"),("GLO","Mix / global")),
-                                   (("HOME","Home / chord"),("SAVE","Save / load"),("ARP","Arpeggiator"),("SEQ","Sequencer"),("PLAY","Play / stop"),("REC","Record")))):
-        for col, (label, action) in enumerate(buttons):
-            x, y = 600 + col * 78, 252 + row * 82
-            panel += [rect(x,y,66,32,"#16191f",7),text(x+33,y+21,label,12,"#fff","middle"),
-                      text(x+33,y+52,action,10,"#bdc6d3","middle")]
-    for i, label in enumerate(("OCT− / back", "OCT+ / actions")):
-        x = 66 + i * 112
-        panel += [rect(x,406,104,27,"#16191f",6),text(x+52,425,label,12,"#fff","middle")]
-    for i in range(16):
-        x = 67 + 61*i
-        panel.append(rect(x,451,59,43,"#e6e8eb",3))
-        if i % 7 in (0,1,2,4,5) and i < 15:
-            panel.append(rect(x+42,451,32,27,"#14161b",3))
-    panel.append(text(56,546,"Hold shortcuts",18,"#fff"))
-    for i, lines in enumerate((("HOME → settings", "SAVE → undo; OCT+ → redo"), ("GLO / SCL / EDIT → quick layers", "SEQ → PATTERNS; SELECT → SONG"),
-                               ("OCT+ → page actions", "HOME again → chord view"))):
-        x = 56 + i*348
-        panel += [rect(x,563,330,74),text(x+14,588,lines[0],14),text(x+14,614,lines[1],14,"#bdc6d3")]
-    (media / "melodee-controls.svg").write_text(svg(1120,660,"Current Melodee hardware controls and shortcuts",panel))
 
 
 if __name__ == "__main__":
