@@ -99,7 +99,7 @@ static const char *const DRUM_PD_LABEL_SID[64] = {DRUM_PD_S, DRUM_PD_S, DRUM_PD_
 #define DRUM_PD_MAP_CR {16, 0, DRUM_PD_NAME_CR, DRUM_PD_ABBR_CR, DRUM_PD_NOTES16, DRUM_PD_MPC16, DRUM_PD_ORDER16,      \
                         DRUM_PD_NOTE_PAD16, DRUM_PD_LANE_NAME_CR, DRUM_PD_LANE_ABBR_CR, DRUM_PD_LABEL16}
 #define DRUM_PD_MAP_USER {16, MOD3_PM_KEYMAP, DRUM_PD_NAME16, DRUM_PD_ABBR16, DRUM_PD_NOTES_USER, DRUM_PD_SEQ16,      \
-                          DRUM_PD_SEQ16, DRUM_PD_NOTE_PAD_USER, 0, 0, DRUM_PD_LABEL16}   /* KIT 1..8: C4 .. D#5 */
+                          DRUM_PD_SEQ16, DRUM_PD_NOTE_PAD_USER, 0, 0, DRUM_PD_LABEL16}   /* KIT 1..8: notes C4 .. D#5, keys F3 .. G5 white */
 static const uint8_t DRUM_PD_SEL[DK_LAST >= 16 ? DK_LAST + 1 : 17] = {0};   /* (a kit synth's KIT is its own: one map, whatever KIT holds) */
 static const mod_sch_padpar_src DRUM_PD_PAR[] = {      /* a pad's four bytes (drum_patch.h): TUNE, DECAY, the third, LEVEL */
     {0, MOD3_PP_SIGNED, -24, 24, 0, "TUNE", "ST", "NOTE"},

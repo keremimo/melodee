@@ -143,13 +143,14 @@ static uint32_t drum_user_lane(const track_t *t, uint32_t note)
 {
     return drum_lane(note - DRUM_USER_C4 < 16u ? drum_sound_note(t, note - DRUM_USER_C4) : note);
 }
-/* .. on the keys: C4 .. D#5 play the sixteen (the FM-1's C4 is its eighth key), the rest are silent, the octave is not
- * followed. ks: the key from F3 (53; the SMK-37's outer keys: -5..-1 below, 27..31 above). DRUM_SILENT: seq.c's
- * KB_SILENT (asserted there) */
+/* .. on the keys: the white ones play the sixteen, pad 1 on the first (F3, key 0) to pad 16 on G5 (key 26: the FM-1's
+ * whole keyboard), the black keys and the rest silent, the octave not followed; the notes they play are the pads' own
+ * (C4 + n), so MIDI and the patterns are as they were. ks: the key from F3 (53; the SMK-37's outer keys: -5..-1 below,
+ * 27..31 above). DRUM_SILENT: seq.c's KB_SILENT (asserted there) */
 #define DRUM_SILENT 255u
 static uint32_t drum_user_key(const track_t *t, int32_t ks)
 {
-    uint32_t n = (uint32_t)(53 + ks);
+    static const uint8_t WHITE[27] = {1, 0, 2, 0, 3, 0, 4, 5, 0, 6, 0, 7, 8, 0, 9, 0, 10, 0, 11, 12, 0, 13, 0, 14, 15, 0, 16};
     (void)t;
-    return n - DRUM_USER_C4 < 16u ? n : DRUM_SILENT;
+    return ks >= 0 && ks < 27 && WHITE[ks] ? DRUM_USER_C4 + WHITE[ks] - 1u : DRUM_SILENT;
 }
