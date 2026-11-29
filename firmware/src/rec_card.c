@@ -55,6 +55,7 @@ static struct {
     uint32_t *mem, slices, idle;                 /* the rings' RAM, slices each, the last time one was claimed */
     uint32_t tpos, tn, tslot;                    /* the take's file: written up to tpos, tn bytes waiting; its pad */
     uint8_t *stage;                              /* .. its stage (Record kit's: RCD_TH, then REC_CW) */
+    uint32_t tried;                              /* (rcd_poll: the rings last asked for, ms) */
     uint32_t svc_at, gap_max, svc_n, svc_us;     /* the last service (us; 0 none claimed), the longest wait between
                                                   * two while a ring was claimed; services that served, their time */
     uint32_t opens, fails, reclaims, kb, short_ram;   /* since power-on, for the console */
@@ -356,6 +357,16 @@ static void rcd_free(void)
     UA_MEMORY_GUARD_ON();
     rcd.mem = 0;
 }
+/* the rings' RAM back when none is claimed (a take wants it): 1 given back (rcd_poll takes it again later) */
+static int rcd_idle_free(void)
+{
+    if (!rcd.mem) return 0;
+    for (uint32_t k = 0; k < MOD3_RING_N; k++)
+        if (rec_rings->r[k].req) return 0;
+    rcd_free();
+    rcd.tried = fm1_ms;
+    return 1;
+}
 /* ring k's claim answered: its pad's file at the slice asked for (none: answered empty, the hit fades) */
 static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
 {
@@ -480,8 +491,15 @@ static void rcd_poll(uint32_t now)
     if (!rcd.hooked) rcd_hooks();
     rcd_tick();
     if (!rcd.claimed) {
+        uint32_t kits = 0;
+        for (uint32_t c = 0; c < MOD3_NCKIT; c++) kits |= rck[c].on && !rck[c].missing;
         for (uint32_t k = 0; k < MOD3_RING_N; k++) rcd_close(k);
-        if (rcd.mem && now - rcd.idle > RCD_KEEP_MS) rcd_free();
+        if (kits && !rcd.mem && card_ready() && now - rcd.tried > 1000u) {   /* a card kit loaded: its rings taken
+                                                  * now, not at its first hit (the arena may be gone by then) */
+            rcd.tried = now;
+            if (rcd_alloc()) rcd.idle = now;
+        }
+        if (rcd.mem && !kits && now - rcd.idle > RCD_KEEP_MS) rcd_free();   /* (kept while a card kit is loaded) */
         return;
     }
     rcd_serve(RCD_BUDGET_MS * 1000u, now);

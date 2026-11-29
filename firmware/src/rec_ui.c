@@ -242,7 +242,16 @@ static void *kt_ring(uint32_t *b)
     if ((p = resource_allocate(RES_KIT_TAKE, *b)) != 0) return p;
     return resource_allocate(RES_KIT_TAKE, *b /= 2u);
 }
-static int kt_mem(int card)
+static int kt_mem_try(int card);
+static int kt_mem(int card)                         /* (short: the card kits' idle rings given back, once more) */
+{
+    if (kt_mem_try(card)) return 1;
+#if MELODEE_CARD_RINGS
+    if (rcd_idle_free()) return kt_mem_try(card);
+#endif
+    return 0;
+}
+static int kt_mem_try(int card)
 {
     void *p = 0, *q = 0;
     uint32_t b = KT_RING, room = 0;
