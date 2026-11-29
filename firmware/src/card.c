@@ -187,7 +187,7 @@ static void card_look(void) { card.look = 1; card.t = 0; }
 /* GLO > CARD's USB drive: the card the computer's, as a card reader's (msc.c, sd_disk.c), the USB functions (MIDI,
  * audio) off the bus meanwhile; the synths it held unbound, nothing of FatFs open. It ends when the computer ejects
  * it or from the sheet (card_drive_off); the card is then mounted and read afresh. Its blocks move through 32 KB of
- * the audio arena (16 KB at least) */
+ * the audio arena (16 KB at least), the host's bytes through 1 KB more (usb_msc.c msc_in) */
 #define CARD_DRIVE_BLOCKS 32u
 static void card_drive_on(void)
 {
@@ -195,7 +195,7 @@ static void card_drive_on(void)
     uint32_t n = CARD_DRIVE_BLOCKS;
     if (card.state == CARD_DRIVE) return;
     UA_MEMORY_GUARD_OFF();                              /* (not the cache's RAM: SPI1's DMA does not reach it) */
-    while (n >= 16u && !(p = resource_allocate_impl(RES_CARD_DRIVE, n * 1024u, 0, 1u << RESOURCE_CACHE_BANK))) n /= 2u;
+    while (n >= 16u && !(p = resource_allocate_impl(RES_CARD_DRIVE, n * 1024u + MSI_N, 0, 1u << RESOURCE_CACHE_BANK))) n /= 2u;
     UA_MEMORY_GUARD_ON();
     if (!p || ((uintptr_t)p & 3u)) { resource_release(RES_CARD_DRIVE); ui_message("NO MEMORY"); return; }
     rcd_lost();
@@ -211,6 +211,7 @@ static void card_drive_on(void)
     card.state = CARD_DRIVE;
     card.n = 0;
     card.gen++;
+    msc_in = p + n * 1024u;
     msc_begin();
     ui_say("USB DRIVE", "EJECT IT TO END");
     ui.force = 1;

@@ -8,7 +8,7 @@
  * (FELUCCA_MSC, 7a9d4da: EP3 there; here EP1, MIDI's, whose buffers and set-up it borrows). EP1's packets move in the
  * TIMER5 poll and, while a transfer waits on them, from the main loop (usb_msc_pump) */
 #define MSI_N 1024u                                     /* the host's bytes not yet taken (two blocks) */
-static uint8_t msc_in[MSI_N] __attribute__((section(".pool")));
+static uint8_t *msc_in;                                 /* (the drive's arena block's tail: card.c card_drive_on) */
 static volatile uint32_t msi_w, msi_r;
 static const uint8_t *volatile msc_tx_p;
 static volatile uint32_t msc_tx_n;                      /* bytes of the segment still to send */
