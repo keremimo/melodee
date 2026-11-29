@@ -104,8 +104,9 @@ def slots(device):
     return out, own
 
 
-def push(device, data, say=print):
-    """'current' when the FM-1 has every module already, 'written' after the missing ones were written"""
+def push(device, data, say=print, add=True):
+    """'current' when the FM-1 has every module already, 'written' after the missing ones were written
+    (add False: only the modules the FM-1 already has are brought up to date; ones the user deleted stay deleted)"""
     files = bundle(data)
     if not files:
         return "current"
@@ -122,6 +123,8 @@ def push(device, data, say=print):
             removed += 1
     todo = [f for f in files if not any(same(s, f) and s["state"] in PLAYING and s["crc"] == f["crc"]
                                         and s["key"] == f["key"] for s in lst)]
+    if not add:
+        todo = [f for f in todo if any(s["len"] and same(s, f) for s in lst)]
     if not todo:
         return "written" if removed else "current"
     for f in todo:

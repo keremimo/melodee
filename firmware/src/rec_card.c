@@ -45,6 +45,7 @@
 #define RCD_US() (fm1_ms * 1000u)
 #endif
 _Static_assert(RCD_TH >= 128u && REC_CW >= 4096u, "a card take's stage");
+static uint32_t rcd_stage_n(void) { return RCD_TH + REC_CW; }
 
 static struct {
     FIL f[MOD3_RING_N];                          /* each ring's file (open while req[k]) */

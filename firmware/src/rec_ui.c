@@ -31,7 +31,9 @@
                                                          * the card takes ~100 ms: 4096 samples a poll fell behind) */
 #define KT_RING 16384u                                  /* the take's ring (bytes): 186 ms the main loop may fall behind */
 #define KT_SPARE 4096u                                  /* arena bytes left free beside the take's stage */
-static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav, src, hrec, snd, sndw; int16_t prev; uint32_t t, f, fed; } ks;
+static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav, src, hrec, snd, sndw, made; int16_t prev; uint32_t t, f, fed; } ks;
+                                                  /* made: 1 + the card kit the sheet made as it opened (gone again if
+                                                   * it goes with nothing kept) */
 enum { KR_PAD, KR_SRC, KR_REC, KR_SND, KR_CARD };                  /* the sheet's rows (Clear pad, Delete kit after them) */
 #define KR_EDIT (KT_CARD() ? KR_CARD + 1u : KR_CARD)    /* Edit pad... (Clear pad, Delete kit after it) */
 #if MELODEE_SD
@@ -121,6 +123,19 @@ static void kt_stop(void)
     ks.saving = 0;
 }
 static void ped_release(void);                          /* rec_edit_ui.c */
+#if MELODEE_CARD_RINGS
+/* the card kit the sheet made as it opened, still empty: gone (the track back to the kit before) */
+static void kt_unmake(void)
+{
+    uint32_t c = ks.made ? ks.made - 1u : MOD3_NCKIT, p = 0;
+    ks.made = 0;
+    if (c >= MOD3_NCKIT) return;
+    while (p < MOD3_RPAD && !rec_cpad_tab[c * MOD3_RPAD + p].head) p++;
+    if (p < MOD3_RPAD) return;
+    if (rck_of(&trk[ks.trk]) == (int32_t)c) kt_kit(ks.prev);
+    (void)rck_delete(c);
+}
+#endif
 static void kt_release(void)
 {
     kt_stop();
@@ -137,6 +152,9 @@ static void kt_release(void)
     take_src = take_mute = 0;
     if (ks.prev && !rec_used(ks.slot) && pads_rec(&trk[ks.trk]) == (int32_t)ks.slot)
         kt_kit(ks.prev);                                /* nothing kept: the kit it played before */
+#if MELODEE_CARD_RINGS
+    kt_unmake();
+#endif
 }
 /* Source: 0 USB, k + 1 track k, TAKE_MASTER the mix (mix.c take_src). The tracks playing the kit recorded into (the
  * sheet's own always): no source of the take (Master leaves them out: take_mute) */
@@ -200,7 +218,7 @@ static int kit_rec_play(void)
 static void kit_rec_open(void)
 {
     const pads_c_t *c = pads_of(TSEL);
-    int32_t kit = c && c->sel < P_COUNT ? TSEL->p[c->sel] : 0, r = pads_rec(TSEL);
+    int32_t kit = c && c->sel < P_COUNT ? TSEL->p[c->sel] : 0, r = pads_rec(TSEL), made = -1;
     uint32_t u = 0, n = c ? c->nrec : 0u;
     if (transport_busy()) { ui_message("STOP FIRST"); return; }
     if (!c || !(c->flags & MOD3_PD_RECORD) || !n) return;
@@ -209,28 +227,51 @@ static void kit_rec_open(void)
         uint32_t ck = (uint32_t)rck_of(TSEL);
         if (!rck_ready(ck)) { ui_say("CARD KIT MISSING", rck_name(ck)); return; }
         r = (int32_t)(MOD3_NREC + ck);
-    }
+    } else if (r < 0 && card_ready() && (made = rck_new()) >= 0)
+        r = (int32_t)(MOD3_NREC + (uint32_t)made);      /* a card in: a card kit of its own (takes as long as the card) */
 #endif
     if (r >= 0) u = (uint32_t)r;
     else while (u < n && rec_used(u)) u++;              /* (a pad the audio does not list is still the kit's) */
-    if (u >= n) { ui_message("8 KITS IN USE"); return; }
-    ks.trk = (uint8_t)song.sel; ks.prev = 0;
-    if (r != (int32_t)u) {                              /* the keys play the kit recorded into (the kit before: ks.prev) */
+    if (r < 0 && u >= n) { ui_message("8 KITS IN USE"); return; }   /* (a card kit's u: past them) */
+    ks.trk = (uint8_t)song.sel; ks.prev = 0; ks.made = (uint8_t)(made + 1);
+    if (r != (int32_t)u || made >= 0) {                 /* the keys play the kit recorded into (the kit before: ks.prev) */
         ks.prev = (int16_t)kit;
         kt_kit(c->rec0 + (int32_t)u);
     }
     void *p = 0, *q = 0;
-    uint32_t b = KT_RING, room;
+    uint32_t b = KT_RING, room = 0;
+    int card = 0;
+#if MELODEE_CARD_RINGS
+    card = u >= MOD3_NREC;                              /* a card kit's take: a small stage, the rest on the card */
+#endif
     UA_MEMORY_GUARD_OFF();
     (void)eng_state_prepare(TSEL);                      /* its part in the arena before the take's */
-    p = resource_allocate(RES_KIT_TAKE, b);
+#if MELODEE_CARD_RINGS
+    if (card) {                                         /* (not the cache's RAM: SPI1's DMA does not reach it) */
+        room = rcd_stage_n();
+        q = resource_allocate_impl(RES_KIT_STAGE, room, 0, 1u << RESOURCE_CACHE_BANK);
+    }
+#endif
+    if (card)                                           /* its ring: the cache's RAM first (only the CPU touches it) */
+        p = resource_allocate_impl(RES_KIT_TAKE, b, 0, ((1u << RESOURCE_BANKS) - 1u) & ~(1u << RESOURCE_CACHE_BANK));
+    if (!p) p = resource_allocate(RES_KIT_TAKE, b);
     if (!p) p = resource_allocate(RES_KIT_TAKE, b /= 2u);
-    room = resource_room(0) & ~3u;                      /* the stage: the widest room left, a little spare */
-    room = room > KT_SPARE ? room - KT_SPARE : 0u;
-    q = room >= 16384u ? resource_allocate(RES_KIT_STAGE, room) : 0;
+    if (!card) {
+        room = resource_room(0) & ~3u;                  /* the stage: the widest room left, a little spare */
+        room = room > KT_SPARE ? room - KT_SPARE : 0u;
+        q = room >= 16384u ? resource_allocate(RES_KIT_STAGE, room) : 0;
+    }
     if (!q) { kt.buf = 0; resource_release(RES_KIT_TAKE); }
+    if (!p) resource_release(RES_KIT_STAGE);
     UA_MEMORY_GUARD_ON();
-    if (!p || !q) { if (ks.prev) kt_kit(ks.prev); ui_message("NO MEMORY"); return; }
+    if (!p || !q) {
+        if (ks.prev) kt_kit(ks.prev);
+#if MELODEE_CARD_RINGS
+        kt_unmake();
+#endif
+        ui_message("NO MEMORY");
+        return;
+    }
     rec_take_stage(q, room);
     kt.state = KT_OFF;
     kt.buf = p;
@@ -558,6 +599,9 @@ static void kit_rec_step(void)
     uint32_t end = kt_stream(0, kt.r, MOD3_TS_END);
     ks.msg = (uint8_t)(end != MOD3_TK_KEPT ? end : ks.stop == MOD3_TK_ROOM ? KT_FULL : kt.over ? KT_CUT : MOD3_TK_KEPT);
     if (ks.stop == MOD3_TK_FLASH) ks.msg = MOD3_TK_FLASH;
+#if MELODEE_CARD_RINGS
+    if (ks.msg == KT_FULL && ks.slot < MOD3_NREC && card_ready()) ui_say("TAKE FULL", "LONGER: NEW CARD KIT");
+#endif
     kt.state = KT_OFF;
     kt.cue = 0;
     ks.hrec = 0;

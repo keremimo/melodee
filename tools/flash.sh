@@ -65,4 +65,4 @@ if [ "$IDENT" != FM-1_900 ]; then
     read -r a
     case "$a" in y|Y|yes) ;; *) echo "flash.sh: cancelled"; exit 1 ;; esac
 fi
-exec "$PY" tools/fm1_install.py "$PKG" --yes ${PORT:+--port "$PORT"}
+exec "$PY" tools/fm1_install.py "$PKG" --yes --present-modules ${PORT:+--port "$PORT"}   # (synths deleted on the FM-1 stay deleted)
