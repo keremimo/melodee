@@ -520,8 +520,29 @@ static void sd_recover(void)
         fm1_sd_baud(SD_BAUDS[sd.step]);
 }
 
-/* ---- streams (sd_fs.c's USB drive) ---- */
-#define sd_ahead_end() ((void)0)
+/* ---- streams (sd_fs.c's USB drive; an app's read: rec_card.c's card rings) ---- */
+#define SD_TICKS() fm1_ticks()             /* the fine clock an app's read waits on (sd_app_next's wait_us) */
+#define SD_TICKS_PER_US FM1_TICKS_PER_US
+#define SD_SILENT_MS 250u                  /* an app's read with no block this long: SD_E_TIMEOUT (100 ms the spec) */
+#ifndef SD_AHEAD_N
+#define SD_AHEAD_N 4u                      /* blocks read ahead in SPI1's interrupt (2 KB): the card goes on while the
+                                            * render and the screen hold the main loop */
+#endif
+static struct {                            /* an app's read: its run of sectors, open again after the screen's turns */
+    uint8_t mode, planned, waiting;
+    uint32_t next, left, t0;               /* the next sector the app takes; the run's sectors left; its wait's start */
+} sda;
+#if SD_AHEAD_N
+#include "sd_ahead.h"
+#else
+#define sd_ahead_on() 0
+static void sd_ahead_begin(uint32_t limit) { (void)limit; }
+static void sd_ahead_end(void) {}
+static int sd_ahead_take(uint8_t *p) { (void)p; return SD_E_STATE; }
+static int sd_ahead_stuck(void) { return 0; }
+static uint32_t sd_ahead_kept(void) { return 0; }
+static void sd_ahead_drop(void) {}
+#endif
 static int sd_stream_mode(void) { return sds.mode; }
 static uint32_t sd_rs_next(void) { return sds.next; }
 static uint32_t sd_ws_next(void) { return sds.wnext; }
@@ -825,6 +846,142 @@ static void sd_streams_end(int lend)
         if (w && rc && !sds.werr)
             sds.werr = (int8_t)rc;
     }
+}
+
+/* ---- an app's read (fm1-base plat_sd_read_open / _next / plat_sd_close, the read side): a run of sectors taken a
+ * block at a time; the screen's turns (sd_bus_lend) and any other card call (sd_bus_release) end the card's side, and
+ * the next take opens it again after the blocks read ahead and kept ---- */
+static int sd_app_open(void)               /* the app's read open (again) on the card: 0 or SD_E_* */
+{
+    uint32_t old = sd_budget(SD_CALL_MS);
+    int rc = 0;
+    const uint32_t kept = sd_ahead_kept(), at = sda.next + kept;   /* (after the blocks read ahead and kept) */
+    if ((sda.planned && kept >= sda.left) || at >= sd.sectors) {
+        sd_due = old;
+        return 0;                          /* (all the run's blocks in the slots: nothing more to read) */
+    }
+    sd_bus_release();
+    sd_begin();
+    if (sd_cmd(18u, sd.hc ? at : at << 9)) {
+        sd_end();
+        rc = SD_E_READ;
+    } else {
+        sds.mode = SDS_READ;
+        sds.next = at;
+        sds.dma = 0;
+        sd_ahead_begin(sda.planned ? sda.left - kept : sd.sectors - at);
+    }
+    sd_due = old;
+    return rc;
+}
+static int sd_app_fail(int rc)             /* the app's read over (the card's side ended already): rc */
+{
+    sd_bus_release();
+    sd_ahead_drop();
+    sda.mode = SDS_NONE;
+    return rc;
+}
+static int sd_app_close(void)
+{
+    int rc = 0;
+    if (sda.mode == SDS_NONE)
+        return 0;
+    sda.mode = SDS_NONE;
+    if (sds.mode == SDS_READ)
+        rc = sd_stream_close();
+    sd_ahead_drop();
+    return rc;
+}
+/* a run of n sectors from sector on (n 0: to the card's end) */
+static int sd_app_open_run(uint32_t sector, uint32_t n)
+{
+    int rc;
+    sd_app_close();
+    if (sd.state != 1 || !sd.dma)          /* (only where the start proved SPI1's DMA reads) */
+        return SD_E_STATE;
+    if (sector >= sd.sectors || n > sd.sectors - sector)
+        return SD_E_RANGE;
+    sda.mode = SDS_READ;
+    sd_ahead_drop();
+    sda.next = sector;
+    sda.planned = n != 0;
+    sda.left = n;
+    sda.waiting = 0;
+    rc = sd_app_open();
+    if (rc)
+        sda.mode = SDS_NONE;
+    return rc;
+}
+static int sd_app_got(void)                /* a block in */
+{
+    sda.waiting = 0;
+    sd.stepped = 0;
+    sds.next++;
+    sda.next++;
+    if (sda.planned)
+        sda.left--;
+    return 0;
+}
+static int sd_app_bad(int rc)              /* a block damaged or refused: the stream ended (the block read again at the
+                                            * next call), a step slower after a second in a row */
+{
+    sda.waiting = 0;
+    sd.retries++;
+    sd_slower();
+    sd_bus_release();
+    return rc;
+}
+static int sd_app_ahead(uint8_t *p, uint32_t t0, uint32_t wait_us)
+{
+    int rc;
+    do {
+        rc = sd_ahead_take(p);
+        if (!rc)
+            return sd_app_got();
+        if (rc == SD_E_CRC)
+            return sd_app_bad(rc);
+        if (rc != SD_E_BUSY)               /* (an error token, or the card silent: the engine's own SD_SILENT_MS) */
+            return plat_ms() - sda.t0 >= SD_SILENT_MS ? sd_app_fail(SD_E_TIMEOUT) : sd_app_bad(SD_E_READ);
+    } while (SD_TICKS() - t0 < wait_us * SD_TICKS_PER_US);
+    if (sd_ahead_stuck())
+        return sd_app_fail(SD_E_TIMEOUT);
+    return SD_E_BUSY;
+}
+/* the run's next block into buf (512 bytes, 4-aligned main RAM if the engine is off), waiting wait_us at most:
+ * 0, SD_E_BUSY (not in yet), SD_E_RANGE (the run read), else the read is over */
+static int sd_app_next(void *buf, uint32_t wait_us)
+{
+    uint32_t t0 = SD_TICKS();
+    uint8_t t;
+    int rc;
+    if (sda.mode != SDS_READ)
+        return SD_E_STATE;
+    if (sd.state != 1)
+        return sd_app_fail(SD_E_STATE);
+    if (sda.next >= sd.sectors || (sda.planned && !sda.left))
+        return SD_E_RANGE;
+    if (sds.mode != SDS_READ && (rc = sd_app_open()) != 0)
+        return sd_app_fail(rc);
+    if (!sda.waiting) {
+        sda.waiting = 1;
+        sda.t0 = plat_ms();
+    }
+    if (sd_ahead_on())
+        return sd_app_ahead((uint8_t *)buf, t0, wait_us);
+    do {
+        t = fm1_sd_xfer(0xFFu);
+        if (t == 0xFEu) {
+            rc = sd_data_body((uint8_t *)buf, 512u, sd.dma);
+            return rc ? sd_app_bad(rc) : sd_app_got();
+        }
+        if (t != 0xFFu)                    /* an error token */
+            return sd_app_bad(SD_E_READ);
+    } while (SD_TICKS() - t0 < wait_us * SD_TICKS_PER_US);
+    if (plat_ms() - sda.t0 >= SD_SILENT_MS) {
+        sda.waiting = 0;
+        return sd_app_fail(SD_E_TIMEOUT);
+    }
+    return SD_E_BUSY;
 }
 
 /* is the card still there? There's no card-detect line: its status (CMD13), asked again after a restart. 1 yes; else

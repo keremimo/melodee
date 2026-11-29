@@ -18,6 +18,8 @@
 	.endm
 
 	FM1_ISR isr_timer5, fm1_timer5_irq
+	.weak fm1_spi1_irq                       /* (src/sd_ahead.h: the m-card's read ahead; attached only there) */
+	FM1_ISR isr_spi1, fm1_spi1_irq
 /* Envelope around the C prologue/body/epilogue, including nested TIMER5.
  * Register save/restore and the short timestamp footer remain outside this
  * span; diagnostics add a conservative wrapper/nesting allowance. */

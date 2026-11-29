@@ -159,6 +159,27 @@ static void fm1_sd_close(uint32_t lcd_baud)
 
 FM1_INLINE void fm1_sd_park(void) { FM1_PR(FM1_PC, FM1_OUT) |= FM1_SD_DO; }
 
+/* a receive by DMA that raises SPI1's interrupt at its end (src/sd_ahead.h, from felucca-bsp boards/fm1/fm1_sd_hw.h):
+ * started, its end acknowledged, the interrupt off again */
+FM1_INLINE void fm1_sd_rx_irq_start(void *p, uint32_t n)
+{
+    FM1_SD_SPI_CON |= 0x1000u | 0x2000u;  /* in, the interrupt on */
+    FM1_SD_SPI_CON |= 0x4000u;
+    FM1_SD_SPI_ADR = (uint32_t)(uintptr_t)p;
+    fm1_sd_sync();
+    FM1_SD_SPI_CNT = n;
+}
+FM1_INLINE void fm1_sd_rx_irq_ack(void)
+{
+    FM1_SD_SPI_CON |= 0x4000u;
+    __asm__ volatile("ssync" ::: "memory");   /* (the DMA's writes seen before its buffer is read) */
+}
+FM1_INLINE void fm1_sd_rx_irq_stop(void)
+{
+    FM1_SD_SPI_CON &= ~(0x1000u | 0x2000u);
+    FM1_SD_SPI_CON |= 0x4000u;
+}
+
 /* whether SPI1's DMA may use p: 4-byte aligned, in the main RAM below its reserved top (not the flash, not the cache's
  * RAM) */
 FM1_INLINE int fm1_sd_dma_ok(const void *p)

@@ -124,6 +124,9 @@ extern void isr_timer5(void);
 static void timer5_start(void)                 /* OSC /4 = 6 MHz, PRD 6 MHz / FM1_TICK_HZ (hal/fm1_timer.h) */
 {
     fm1_timer5_start(isr_timer5, 4);   /* above ALNK0 (3): the scan nests into the render (see fm1_timer5_irq) */
+#if MELODEE_SD && SD_AHEAD_N
+    sd_ahead_attach();                 /* (the card's read ahead: its vector, the source masked until a run) */
+#endif
 }
 
 /* The voices CPU1 + CPU0 carry at the clock running: the SPL's 360 MHz, or a 320 that a soft reset kept from a
