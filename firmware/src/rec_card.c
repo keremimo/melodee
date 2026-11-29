@@ -60,6 +60,7 @@ static struct {
                                                   * two while a ring was claimed; services that served, their time */
     uint32_t opens, fails, reclaims, kb, short_ram;   /* since power-on, for the console */
     uint32_t last_size, last_from, last_wr;     /* the last hit's file: its bytes, its first slice, slices given at its end */
+    uint32_t shrunk;                            /* rings given less than 8 KB (synths held the RAM) */
     uint32_t open_max, read_max;                 /* the slowest open (a claim answered) and read, us */
     uint8_t take, hooked, claimed;
 } rcd __attribute__((section(".pool")));
@@ -355,15 +356,17 @@ static void rcd_lost(void)
     if (rcd.take) { rcd.take = 0; rcd.tn = 0; }
     rckl.gen = 0;
 }
-/* ring k's RAM: 2 x RCD_SLICES slices, RCD_SLICES when short (rcd_alloc_data); 0 none (the hit fades at its head's end) */
+/* ring k's RAM: 2 x RCD_SLICES slices, halved down to RCD_CHUNK (2 KB) when short (rcd_alloc_data); 0 none (the hit fades at its head's end) */
 static uint32_t *rcd_buf(uint32_t k)
 {
     if (!rcd.buf[k]) {
         uint32_t n = 2u * RCD_SLICES;            /* (twice the slices first: a card busy 40 ms and more inside itself
                                                   * is ridden out even by a hit played an octave up) */
         void *p = rcd_alloc_data(RES_CARD_RING + k, n * 8u);
-        if (!p) p = rcd_alloc_data(RES_CARD_RING + k, (n = RCD_SLICES) * 8u);
+        while (!p && n > RCD_CHUNK) p = rcd_alloc_data(RES_CARD_RING + k, (n /= 2u) * 8u);   /* (synths took the RAM:
+                                                  * a smaller ring, kept topped up, rather than no hit) */
         if (!p) rcd.short_ram++;
+        else if (n < 2u * RCD_SLICES) rcd.shrunk++;
         rcd.buf[k] = (uint32_t *)p;
         rcd.slices[k] = (uint16_t)(p ? n : 0u);
     }
@@ -534,7 +537,7 @@ static void rcd_poll(uint32_t now)
     rcd_serve(RCD_BUDGET_MS * 1000u, now);
 }
 
-/* editor command 95 (tools/card_stats.py): the rings' counters into v (17 of them); reset: the longest wait, after */
+/* editor command 95 (tools/card_stats.py): the rings' counters into v (21 of them); reset: the longest wait, after */
 static uint32_t rcd_stats(uint32_t *v, int reset)
 {
     uint32_t n = 0;
@@ -547,9 +550,10 @@ static uint32_t rcd_stats(uint32_t *v, int reset)
     v[16] = sd.step;
 #else
     v[12] = v[13] = v[14] = v[15] = v[16] = 0;                /* (a host build: no card driver) */
-#endif v[17] = rcd.last_size; v[18] = rcd.last_from; v[19] = rcd.last_wr;
+#endif
+    v[17] = rcd.last_size; v[18] = rcd.last_from; v[19] = rcd.last_wr; v[20] = rcd.shrunk;
     if (reset) rcd.gap_max = rcd.open_max = rcd.read_max = 0;
-    return 20u;
+    return 21u;
 }
 /* ---- recording: a take into a card kit's pad (rec_store.c) ---- */
 static uint8_t *rcd_cw(void) { return rcd.stage + RCD_TH; }
