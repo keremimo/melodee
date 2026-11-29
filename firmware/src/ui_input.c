@@ -2719,6 +2719,11 @@ static void ui_input(void)
     }
     if (pop.on == POP_SHEET || pop.on == POP_LIST) {   /* an action sheet, a value's list: KNOB 1 / 2, OCT+ / OCT-
                                                          * (ui_popup.c) */
+#if REC_TAKES
+        if ((pressed & (1u << panel.btn[B_PLAY])) && kit_rec_play())   /* (Record kit from a track or the mix) */
+            ;
+        else
+#endif
         if (!ui.home && cur_page()->graph == GR_SONG && (pressed & (1u << panel.btn[B_PLAY]))) {
             if (song.playing || seq_counting() || chain_busy()) transport_req = 2; else chain_play_ui();
         }

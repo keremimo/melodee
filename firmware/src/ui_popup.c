@@ -54,6 +54,7 @@ static int track_create_to(uint32_t k);
 static void kit_rec_open(void);                         /* rec_ui.c */
 static void kit_rec_poll(void);
 static void kit_rec_delete(uint32_t u);
+static int kit_rec_play(void);
 #define KIT_ROW , {"Record kit\x85", 0, 0, kit_rec_open, 0}   /* the last row: a kit that records its pads only */
 #else
 #define KIT_ROW
