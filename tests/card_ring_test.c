@@ -234,6 +234,7 @@ static void hs_lend(void)                        /* (lcd.c sd_bus_lend: the card
     hs_lent = 1;
 }
 static int sd_app_close(void) { hs_open = hs_fetch = hs_have = 0; return 0; }
+static int sd_app_cold(void) { return hs_open && hs_lent && !hs_have; }
 static int sd_app_next(void *buf, uint32_t wait_us)
 {
     if (!hs_open) return -1;

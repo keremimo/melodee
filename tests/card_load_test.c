@@ -29,6 +29,10 @@ static uint32_t blocks, hit_every, hit_n, hit_pads, hit_pad0, hits;
 static int32_t hit_pitch;
 static uint32_t und[7], under_seen, sim_depth;
 static int32_t peak_out;
+#define OUT_N (FS * 8u)
+static int32_t out_a[OUT_N], out_b[OUT_N], *out_to;
+static uint32_t out_n;
+static uint64_t out_hash;                        /* the scenario's sound, every sample (a card's timing must not change it) */
 static void sim_block(void)
 {
     int32_t o[CTL];
@@ -42,7 +46,11 @@ static void sim_block(void)
 #ifdef RCD_AUDIO_ANSWER
     rcd_audio();                                 /* (the block's end: claims answered, mix.c) */
 #endif
-    for (uint32_t i = 0; i < CTL; i++) if (abs(o[i]) > peak_out) peak_out = abs(o[i]);
+    for (uint32_t i = 0; i < CTL; i++) {
+        if (abs(o[i]) > peak_out) peak_out = abs(o[i]);
+        out_hash = (out_hash ^ (uint32_t)o[i]) * 1099511628211ull;
+        if (out_to && out_n < OUT_N) out_to[out_n++] = o[i];
+    }
     uint32_t u = rec_rings->under, d = u - under_seen;
     static const uint8_t SH[7] = {0, 4, 8, 16, 20, 24, 28};
     for (uint32_t k = 0; k < 7u; k++) und[k] += ((u >> SH[k]) - (under_seen >> SH[k])) & 15u;
@@ -102,6 +110,8 @@ static uint32_t scen_run(const scen_t *S, double secs)
     hit_pitch = S->pitch;
     stall_max = 0;
     peak_out = 0;
+    out_hash = 1469598103934665603ull;
+    out_n = 0;
     uint32_t end = sim_us + (uint32_t)(secs * 1e6), st0 = rcd.streamed, sw0 = rcd.switches, op0 = rcd.opens,
              fa0 = rcd.fails, ram0 = rcd.short_ram;
     while (sim_us < end) sim_pass(S->mix, S->nmix);
@@ -185,6 +195,35 @@ int main(void)
         snprintf(what, sizeof what, "%s: every hit whole", SC[i].name);
         if (SC[i].mix != WORST && (!SC[i].pitch || (SC[i].pitch <= 12 && SC[i].pad0)))
             check(what, bad[i] == 0u);
+    }
+    /* the same hits through a calm loop and a perfect card, then through the loop and the card of each mix: the sound
+     * must be the same to the sample wherever no hit ran short (a block lost, read twice or mixed up would change it) */
+    for (uint32_t i = 0; i < NS; i++) {
+        char what[120];
+        scen_t Q = SC[i];
+        uint32_t crc = card_crc_n, spike = card_spike_n;
+        if (bad[i] || Q.mix == WORST) continue;
+        out_to = out_b;
+        uint32_t b1 = scen_run(&Q, 7.0);
+        uint64_t h1 = out_hash;
+        uint32_t n1 = out_n;
+        Q.mix = CALM; Q.nmix = 6u;
+        card_crc_n = card_spike_n = 0; lend_on = 0;
+        out_to = out_a;
+        uint32_t b0 = scen_run(&Q, 7.0);
+        uint64_t h0 = out_hash;
+        card_crc_n = crc; card_spike_n = spike; lend_on = 1;
+        snprintf(what, sizeof what, "%s: the same sound as through a perfect card", SC[i].name);
+        uint32_t first = ~0u, nd = 0, nb = n1 < out_n ? n1 : out_n;
+        int32_t mx = 0;
+        for (uint32_t j = 0; j < nb; j++) {
+            int32_t d = abs(out_a[j] - out_b[j]);
+            if (d) { if (first == ~0u) first = j; nd++; }
+            if (d > mx) mx = d;
+        }
+        if (!b0 && !b1) check(what, !nd && nb > FS * 6u);
+        if (nd) printf("CARD LOAD:   differs: first at %.3f s, %u samples, largest %d\n", (double)first / FS, nd, mx);
+        (void)h0; (void)h1;
     }
     if (fails) { printf("CARD LOAD: %d FAILED\n", fails); return 1; }
     printf("CARD LOAD: all checks ok\n");

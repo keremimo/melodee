@@ -46,6 +46,7 @@ static struct {
     uint8_t carry[4];
     uint32_t seen, seen_ms;                /* sd_ahead_stuck's: the interrupts counted, when they last moved */
     uint32_t irqs, blocks, runs, errs, stale;   /* for a console (stale: interrupts with no transfer done) */
+    uint32_t unwritten;                    /* slots taken with the CRC16's mark still there */
     uint32_t silent, tokens;               /* runs ended by a silence, by an error token */
     uint8_t token;                         /* the last error token */
 } sdx;
@@ -84,6 +85,10 @@ static void sdx_feed(const uint8_t *b, uint32_t n)
                 s->head[i - (n - k)] = b[i];
             s->k = k;
             s->len = (514u - k + 3u) & ~3u;
+            s->tail[512u - k] = 0xA5u;     /* (the CRC16's place marked: a slot the DMA did not write anew, or
+                                            * whose old bytes the CPU still sees, fails its CRC and is read again,
+                                            * never taken for the block before's, whose CRC it would pass) */
+            s->tail[513u - k] = 0x5Au;
             sdx.state = SDA_DATA;
             fm1_sd_rx_irq_start(s->tail, s->len);
             return;
@@ -165,7 +170,13 @@ static void sd_ahead_begin(uint32_t limit) /* after a CMD18 answered (at the blo
     sdx.seen = sdx.irqs;
     sdx.seen_ms = plat_ms();
     fm1_irq_unmask(FM1_IRQ_SPI1);
-    sdx_hunt();
+    if (sdx.wr - sdx.rd < SD_AHEAD_N)
+        sdx_hunt();
+    else                                   /* (every slot kept and not taken yet, a stream opened again after the
+                                            * screen's turn: no hunt, or its block lands in the oldest slot, taken
+                                            * next as the block four before it, its CRC16 right; sd_ahead_take starts
+                                            * the hunt once a slot is free. 2026-12-08: a long pad's decoder run away) */
+        sdx.state = SDA_FULL;
     fm1_icfg_set(f);
 }
 
@@ -215,6 +226,8 @@ static int sd_ahead_take(uint8_t *p)
         sdx_hunt();                        /* (a slot free again) */
     fm1_icfg_set(f);
     if (got != sd_crc16(p, 512u)) {
+        if (got == 0xA55Au)
+            sdx.unwritten++;
         sd.crc_errors++;
         sd_ahead_end();                    /* (the block read again: the slots after it with it) */
         sd_ahead_drop();
@@ -241,7 +254,7 @@ static int sd_ahead_stuck(void)            /* the engine's interrupts stopped wh
 static void sd_ahead_counts(uint32_t *c)            /* c[5]: interrupts, blocks, runs, runs ended by an error or a silence,
                                             * stale interrupts dropped */
 {
-    c[4] = sdx.stale;
+    c[4] = (sdx.stale & 0xFFFFu) | sdx.unwritten << 16;
     c[0] = sdx.irqs;
     c[1] = sdx.blocks;
     c[2] = sdx.runs;

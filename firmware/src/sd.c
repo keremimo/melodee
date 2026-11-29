@@ -892,6 +892,9 @@ static int sd_app_close(void)
     sd_ahead_drop();
     return rc;
 }
+/* the app's read is off the card with nothing read ahead (the screen's turn, another card call): its next take opens
+ * it again and waits a stream's start for its block */
+static int sd_app_cold(void) { return sda.mode == SDS_READ && sds.mode != SDS_READ && !sd_ahead_kept(); }
 /* a run of n sectors from sector on (n 0: to the card's end) */
 static int sd_app_open_run(uint32_t sector, uint32_t n)
 {

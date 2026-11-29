@@ -44,6 +44,7 @@ with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
                 u = out['underruns']                      # (drum_real.c: a nibble per cause, they wrap at 15)
                 out['underruns'] = {'pad_mid': u & 15, 'key_mid': u >> 4 & 15, 'dry': u >> 8 & 15,
                                     'pad_head': u >> 16 & 15, 'key_head': u >> 20 & 15, 'first_wait': u >> 24 & 15}
+                out['slots_unwritten'] = out['irq_stale'] >> 16; out['irq_stale'] &= 0xFFFF
                 if 'gap_stages' in out: out['gap_stages'] = '%d -> %d' % (out['gap_stages'] >> 8, out['gap_stages'] & 255)
                 print(json.dumps(out))
                 raise SystemExit(0)

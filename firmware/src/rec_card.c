@@ -544,7 +544,11 @@ static int rcd_stream(uint32_t k, uint32_t rem)
         rcd.ssec = sec;
         rcd.staken = 0;
         wait = RCD_FIRST_US;
-    }
+    } else if (sd_app_cold())                      /* (the screen's turn ended the card's side with no block kept: opened
+                                                  * again at this take, its first block as far off as a new stream's.
+                                                  * Waited for less, a redraw's every band ended it before a block
+                                                  * came: a hit's ring not fed once in a head's time, 2026-12-08) */
+        wait = RCD_FIRST_US;
     if (wait < rem)                              /* (the stream's next block waited for, in the pass's time left: it
                                                   * lands a block's time after the last, and a BUSY taken at once
                                                   * moved the card to another ring, a restart a block, 2026-12-08) */
