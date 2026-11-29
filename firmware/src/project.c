@@ -1218,7 +1218,7 @@ static void template_save(void)
 #if MELODEE_FLASH
     if (flash_ok) {
         int ext = tmpl_ext_save();                    /* (its end block first: the settings record says it is there) */
-        settings_save();                              /* (stopped: written now) */
+        settings_save_now();                          /* (stopped: written now, the USB audio open or not) */
         ui_message(tmpl_dirty || ext ? "SAVE ERROR" : "TEMPLATE SAVED");
         return;
     }
@@ -1390,6 +1390,7 @@ static persist_t persist_saved;
 static uint8_t persist_pending;                 /* 1 requested, 2 waiting after a flash error */
 static uint8_t persist_repair;                  /* boot repair must retry even when RAM equals defaults */
 static uint32_t persist_retry_ms;
+static uint8_t persist_now;                     /* settings_save_now: the idle-audio wait skipped */
 #endif
 
 #if MELODEE_FLASH
@@ -1608,11 +1609,14 @@ static void settings_poll(void)
         (persist_pending == 2u && (uint32_t)(fm1_ms - persist_retry_ms) < 1000u))
         return;
 #ifdef FM1_IRQ_TARGET
-    /* Live preference edits queue their flash save until audio is idle. */
-    for(uint32_t k=0;k<NPART;k++)for(uint32_t i=0;i<NVOICE;i++)if(trk[k].v[i].active)return;
+    /* Live preference edits queue their flash save until audio is idle; a save asked for (the template) writes now: a
+     * computer keeping the USB audio open would hold it off for ever */
+    if (!persist_now) {
+        for(uint32_t k=0;k<NPART;k++)for(uint32_t i=0;i<NVOICE;i++)if(trk[k].v[i].active)return;
 #if MELODEE_USB_AUDIO
-    if(ua.play_alt || ua.cap_alt)return;
+        if(ua.play_alt || ua.cap_alt)return;
 #endif
+    }
 #endif
     if (template_old()) {
         if (!ui.confirm && !ui.name_active) {
@@ -1648,6 +1652,16 @@ static void settings_poll(void)
 #endif
 }
 
+static void settings_save_now(void)                  /* (the user's own save: not held for idle audio) */
+{
+#if MELODEE_FLASH
+    persist_now = 1;
+    settings_save();
+    persist_now = 0;
+#else
+    settings_save();
+#endif
+}
 static void settings_save(void)
 {
 #if MELODEE_FLASH

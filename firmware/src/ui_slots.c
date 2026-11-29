@@ -271,7 +271,7 @@ static void sl_boot_v(char *b) { str_cpy(b, settings_boot == song.g[G_SLOT] ? "O
 static void sl_boot(void)
 {
     settings_boot = (uint8_t)(settings_boot == song.g[G_SLOT] ? 0 : song.g[G_SLOT]);
-    settings_save();
+    settings_save_now();
     ui.force = 1;
 }
 static const sheet_row_t SHEET_PROJECT[] = {{"Load", 0, 0, sl_load, 0}, {"Save here", 0, 0, sl_save, 0},

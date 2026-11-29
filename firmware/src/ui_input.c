@@ -1496,7 +1496,7 @@ static void edit_param(uint32_t slot, int32_t steps)
     }
     if (pg->scope == SC_GLOBAL && pg->id[slot] == G_BOOT) {   /* BOOT: the device's (settings), saved */
         settings_boot = (uint8_t)v;
-        settings_save();
+        settings_save_now();
         return;
     }
     if (pg->scope == SC_GLOBAL && (pg->id[slot] == G_A4 || pg->id[slot] == G_BUDGET ||
