@@ -39,15 +39,71 @@ typedef struct {
 } drk_pad_t;
 _Static_assert(sizeof(drk_pad_t) == 72u && __builtin_offsetof(drk_pad_t, loop) == 40u, "a pad record's header");
 #define DRK_PAD_BYTES ((uint32_t)sizeof(drk_pad_t))
-#define DRK_FIRST (DRK_PAD_BYTES / 8u)           /* a take's first slice */
+#define DRK_FIRST (DRK_PAD_BYTES / 8u)           /* a PAD2 take's first slice */
+/* A PAD3 record (SAMPLER 3: Keys, loops, trims, edits): the PAD2 header, then drk_padx_t, then the slices (its first:
+ * DRK_FIRST3). A PAD2 record reads as a Drums pad with no trim and no loop of its own (its looped tail, loop_at, as
+ * ever). In a PAD3 record loop_at / loop_slice / loop[] are the sustain loop's start (any slice's first sample, the
+ * predictor there), lend its end (a sample past it, at most tend), and it loops only with lmode on: while the key is
+ * held on a Keys pad (then on to tend), as a tail on a Drums pad. The take plays from tstart (a slice's first sample,
+ * tslice, the predictor there: th, tw) to tend (exclusive). Written by Record kit's sound sheet (kit_take.c rec_par:
+ * the host's rec_edit) and by the on-device edits (trim, gain) */
+#define DRK_PAD3_MAGIC 0x33444150u              /* PAD3 */
+enum { DRK_MODE_DRUMS, DRK_MODE_KEYS };          /* drk_padx_t.mode: a Keys pad is a key zone; a kit with one plays Keys */
+enum { DRK_LOOP_OFF, DRK_LOOP_FWD };
+typedef struct {
+    uint8_t mode, root, lo, hi;                  /* DRK_MODE_*; the key the take sounds at its own pitch; the zone's keys
+                                                  * (lo..hi: the keys it may play; of the zones a key is in, the nearest
+                                                  * root plays it; in none: the nearest root of all) */
+    uint8_t lmode, rsv0;                         /* DRK_LOOP_* */
+    uint16_t att, dec;                           /* Keys: attack (ms, linear), decay to sustain (ms to -60 dB) */
+    uint16_t sus, rel;                           /* sustain (0..1000: its level, x 0.001), release (ms to -60 dB) */
+    uint16_t rsv1;
+    uint32_t lend;                               /* the loop's end (sample, exclusive) */
+    uint32_t tstart, tslice, tend;               /* the trim: its first sample (a slice's first), that slice (from the
+                                                  * take's first), its end (exclusive, <= n) */
+    int16_t th[4];                               /* the predictor at tstart (h, then w) */
+    int32_t tw[4];
+} drk_padx_t;
+typedef struct {
+    drk_pad_t b;
+    drk_padx_t x;
+} drk_pad3_t;
+_Static_assert(sizeof(drk_padx_t) == 56u && sizeof(drk_pad3_t) == 128u && !(sizeof(drk_pad3_t) & 7u), "a PAD3 header");
+#define DRK_PAD3_BYTES ((uint32_t)sizeof(drk_pad3_t))
+#define DRK_FIRST3 (DRK_PAD3_BYTES / 8u)
+#define DRK_ATT_MAX 10000u
+#define DRK_ENV_MAX 30000u
+static inline int drk_v3(const drk_pad_t *H) { return H->magic == DRK_PAD3_MAGIC; }
+static inline const drk_padx_t *drk_x(const drk_pad_t *H) { return &((const drk_pad3_t *)(const void *)H)->x; }
+/* the take's first slice in the record (its header's) */
+static inline uint32_t drk_first(const drk_pad_t *H) { return (uint32_t)H->bytes / 8u; }
+/* the PAD2 defaults of a PAD3 header's own fields: Drums, root C4, every key, no loop, the whole take, a plain ADSR */
+static inline void drk_x_init(drk_padx_t *x, uint32_t n)
+{
+    __typeof__(&memset) volatile clear = memset;
+    clear(x, 0, sizeof *x);
+    x->root = 60; x->hi = 127;
+    x->att = 2; x->dec = 0; x->sus = 1000; x->rel = 300;
+    x->lend = n; x->tend = n;
+    x->tw[2] = -(1 << 13); x->tw[3] = 1 << 14;   /* (the predictor as a take starts) */
+}
 /* a record's header as the player trusts it: 0, else 2 (not a pad record) or 4 (a field out of range) */
 static inline int drk_pad_head(const drk_pad_t *H)
 {
-    if (H->magic != DRK_PAD_MAGIC || H->bytes != DRK_PAD_BYTES || H->pad >= DRK_NPAD || H->codec != DRK_CODEC_LMS)
+    uint32_t v3 = drk_v3(H);
+    if ((H->magic != DRK_PAD_MAGIC && !v3) || H->bytes != (v3 ? DRK_PAD3_BYTES : DRK_PAD_BYTES) ||
+        H->pad >= DRK_NPAD || H->codec != DRK_CODEC_LMS)
         return 2;
     if (!H->n || H->inc < 4096u || H->inc > 32768u || !H->gain || H->st < -24 || H->st > 24 ||
-        H->tone < -64 || H->tone > 63 || H->out > 16384u || H->ms > 30000u || H->pivot < 20u || H->pivot > 20000u ||
-        (H->loop_at ? H->loop_at >= H->n : H->loop_slice != 0))
+        H->tone < -64 || H->tone > 63 || H->out > 16384u || H->ms > 30000u || H->pivot < 20u || H->pivot > 20000u)
+        return 4;
+    if (!v3)
+        return (H->loop_at ? H->loop_at >= H->n : H->loop_slice != 0) ? 4 : 0;
+    const drk_padx_t *x = drk_x(H);
+    if (x->mode > DRK_MODE_KEYS || x->root > 127u || x->lo > x->hi || x->hi > 127u || x->lmode > DRK_LOOP_FWD ||
+        x->att > DRK_ATT_MAX || x->dec > DRK_ENV_MAX || x->sus > 1000u || x->rel > DRK_ENV_MAX ||
+        x->tend > H->n || x->tstart >= x->tend || (!x->tstart && x->tslice) ||
+        (x->lmode && (H->loop_at < x->tstart || H->loop_at >= x->lend || x->lend > x->tend)))
         return 4;
     return 0;
 }

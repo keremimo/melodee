@@ -79,6 +79,8 @@ static struct {
     int (*take_end)(uint32_t slot, uint32_t len);
     void (*take_abort)(void);
     int (*take_card)(void);                      /* host 7: the take goes to the card (a card kit's pad) */
+    int (*read)(uint32_t slot, uint32_t off, void *dst, uint32_t n);   /* host 8: a record's bytes, rewritten */
+    int (*edit)(uint32_t slot, const void *head, uint32_t hn, uint32_t skip);
 } rec_hook;
 static int mod_h4_rec_begin(uint32_t slot, uint32_t len) { return rec_hook.begin ? rec_hook.begin(slot, len) : -1; }
 static int mod_h4_rec_write(const void *src, uint32_t n) { return rec_hook.write ? rec_hook.write(src, n) : -1; }
@@ -93,6 +95,8 @@ static int mod_h7_take_card(void) { return rec_hook.take_card ? rec_hook.take_ca
 #else
 static int mod_h7_take_card(void) { return 0; }  /* (no card: never a card take; the host table names none) */
 #endif
+static int mod_h8_rec_read(uint32_t slot, uint32_t off, void *dst, uint32_t n) { return rec_hook.read ? rec_hook.read(slot, off, dst, n) : -1; }
+static int mod_h8_rec_edit(uint32_t slot, const void *head, uint32_t hn, uint32_t skip) { return rec_hook.edit ? rec_hook.edit(slot, head, hn, skip) : -1; }
 #ifdef FM1_IRQ_TARGET
 static void mod_h4_wdt(void) { fm1_wdt_feed(); }
 #else
