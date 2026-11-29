@@ -1300,6 +1300,11 @@ static int own_screen(void)                             /* a page drawn whole by
     return !ui.home && (g == GR_BROWSE || g == GR_PATGRID || g == GR_SONG || g == GR_SCALE_PICKER);
 }
 /* the page (or Stage): its own screen, the redesign's, else its cards, panel and footer */
+#if MELODEE_SD                                          /* a card kit's rings served between the frame's parts */
+#define UI_CARD_SVC() do { if (lcd_svc_on) lcd_svc(); } while (0)
+#else
+#define UI_CARD_SVC() ((void)0)
+#endif
 static void draw_page(void)
 {
     /* SCALES opens explicitly from the Scale row, outside the SCL/SELECT cycle.
@@ -1339,8 +1344,10 @@ static void draw_page(void)
         melodee_dbg.stage = 3;
         draw_head();
         melodee_dbg.stage = 4;
+        UI_CARD_SVC();
         draw_columns();
         melodee_dbg.stage = 5;
+        UI_CARD_SVC();
         if (ui.home && ui.home_pg)                      /* HOME's second page (ui_view.c) */
             view_draw();
         else if (ui.home)                               /* Stage: its panel and the lanes (ui_stage.c), no footer */
@@ -1349,6 +1356,7 @@ static void draw_page(void)
             draw_graph();
     }
     melodee_dbg.stage = 6;
+    UI_CARD_SVC();
     if (!ui.home && !own_screen() && !pv_kind() && !list_on() && !slot_kind() && !motion_page())
         draw_foot();
 }

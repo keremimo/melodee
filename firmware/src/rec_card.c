@@ -28,8 +28,10 @@
 #define RCK_DIR "MELODEE/KITS"
 #define RCK_NAME 24u                             /* a card kit's name, its folder's (the 0 too); a longer one goes by
                                                   * its short name */
-#define RCK_HEAD 768u                            /* a pad's head in RAM, bytes: the record's header and 87 slices,
-                                                  * >= 27 ms at the densest (44.1 kHz, 14 samples a slice) */
+#define RCK_HEAD 1536u                           /* a pad's head in RAM, bytes: the record's header and 183 slices,
+                                                  * >= 58 ms at the densest (44.1 kHz, 14 samples a slice): a 20 ms
+                                                  * main-loop stall, the claim's answer and the card's first block */
+#define RCK_HEAD_MIN 768u                        /* .. the head when the RAM is short: >= 27 ms */
 #define RCD_SLICES 512u                          /* slices a ring holds: 4 KB, ~160 ms at the densest; one per hit
                                                   * streaming, taken as its claim is answered, given back at its end */
 #define RCD_CHUNK 256u                           /* slices a ring is given at one read (2 KB: a card's ~3 ms to start a
@@ -65,6 +67,7 @@ static struct {
     uint16_t slices[MOD3_RING_N];                /* .. its slices (rcd_buf) */
     uint32_t tpos, tn, tslot;                    /* the take's file: written up to tpos, tn bytes waiting; its pad */
     uint8_t *stage;                              /* .. its stage (Record kit's: RCD_TH, then REC_CW) */
+    uint32_t gap_st; uint8_t st_at;
     uint32_t svc_at, gap_max, svc_n, svc_us;     /* the last service (us; 0 none claimed), the longest wait between
                                                   * two while a ring was claimed; services that served, their time */
     uint32_t opens, fails, reclaims, kb, short_ram;   /* since power-on, for the console */
@@ -239,25 +242,33 @@ static int rck_load(uint32_t c)
 {
     char p[48];
     FIL *f = &rcd.tf;
-    uint32_t len[MOD3_RPAD], total = 0, off = 0;
+    uint32_t len[MOD3_RPAD], sz[MOD3_RPAD], total = 0, off = 0, head = RCK_HEAD;
     uint8_t *mem = 0;
     rck_drop(c);
     rck[c].missing = 1;
     if (!card_ready() || rcd.take || rck_find(rck[c].name) < 0)
         return 0;
     for (uint32_t k = 0; k < MOD3_RPAD; k++) {
-        len[k] = 0;
+        sz[k] = 0;
         rck_path(p, rck[c].name, (int32_t)k);
         if (f_open(f, p, FA_READ) != FR_OK) continue;
-        uint32_t sz = (uint32_t)f_size(f);
+        sz[k] = (uint32_t)f_size(f);
         (void)f_close(f);
-        len[k] = (sz < RCK_HEAD ? sz : RCK_HEAD) & ~7u;
-        total += len[k];
     }
     rck[c].missing = 0;
-    if (!total) return 0;
-    mem = rcd_alloc_data(RES_CARD_KIT0 + c, total + MOD3_RPAD * (sizeof(FIL) + sizeof(rck_run_t)));
+    for (;;) {                                   /* (the long heads, the short ones when the RAM is short) */
+        total = 0;
+        for (uint32_t k = 0; k < MOD3_RPAD; k++) {
+            len[k] = (sz[k] < head ? sz[k] : head) & ~7u;
+            total += len[k];
+        }
+        if (!total) return 0;
+        mem = rcd_alloc_data(RES_CARD_KIT0 + c, total + MOD3_RPAD * (sizeof(FIL) + sizeof(rck_run_t)));
+        if (mem || head <= RCK_HEAD_MIN) break;
+        head = RCK_HEAD_MIN;
+    }
     if (!mem) { rcd.short_ram++; return -1; }
+    if (head < RCK_HEAD) rcd.shrunk++;
     FIL *tpl = (FIL *)(void *)mem;
     memset(tpl, 0, MOD3_RPAD * (sizeof(FIL) + sizeof(rck_run_t)));
     mem += MOD3_RPAD * sizeof(FIL);
@@ -645,12 +656,17 @@ static void rcd_serve(uint32_t us, uint32_t now)
     }
     rcd.svc_n++;
     rcd.svc_us += RCD_US() - t0;
+    if (rcd.svc_at) rcd.svc_at = RCD_US() | 1u;   /* (the wait counted from the service's end) */
 }
 /* a service: the wait since the last one counted while a ring is claimed, the card's turn if a ring wants it */
 static void rcd_tick(void)
 {
     uint32_t now = RCD_US(), want = (uint32_t)rcd_wants();
-    if (rcd.claimed && rcd.svc_at && now - (rcd.svc_at & ~1u) > rcd.gap_max) rcd.gap_max = now - (rcd.svc_at & ~1u);
+    if (rcd.claimed && rcd.svc_at && now - (rcd.svc_at & ~1u) > rcd.gap_max) {
+        rcd.gap_max = now - (rcd.svc_at & ~1u);
+        rcd.gap_st = (uint32_t)rcd.st_at << 8 | melodee_dbg.stage;   /* (the main loop's stage at its ends) */
+    }
+    rcd.st_at = melodee_dbg.stage;
     rcd.svc_at = rcd.claimed ? (now | 1u) : 0u;
     if (want && card_ready()) {
         lcd_sync();                              /* (the panel's band out: the bus the card's) */
@@ -693,8 +709,9 @@ static uint32_t rcd_stats(uint32_t *v, int reset)
 #else
     v[24] = v[25] = v[26] = v[27] = v[28] = 0;
 #endif
-    if (reset) rcd.gap_max = rcd.open_max = rcd.read_max = 0;
-    return 29u;
+    v[29] = rcd.gap_st;
+    if (reset) rcd.gap_max = rcd.gap_st = rcd.open_max = rcd.read_max = 0;
+    return 30u;
 }
 /* ---- recording: a take into a card kit's pad (rec_store.c) ---- */
 static uint8_t *rcd_cw(void) { return rcd.stage + RCD_TH; }

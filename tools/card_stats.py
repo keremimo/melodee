@@ -10,7 +10,7 @@ import mido
 HEADER = [0x7D, 0x46, 0x4C, 95]
 FIELDS = ('gap_max_us', 'services', 'service_us', 'underruns', 'opens', 'read_fails', 'reclaims', 'kb_read',
           'no_ram', 'rings_now', 'open_max_us', 'read_max_us',
-          'spi_khz', 'dma', 'crc_errors', 'retries', 'baud_step', 'last_file_bytes', 'last_from_slice', 'last_slices_given', 'rings_shrunk', 'streamed_blocks', 'stream_switches', 'stream_busy', 'irq_count', 'irq_blocks', 'irq_runs', 'irq_runs_bad', 'irq_stale')
+          'spi_khz', 'dma', 'crc_errors', 'retries', 'baud_step', 'last_file_bytes', 'last_from_slice', 'last_slices_given', 'rings_shrunk', 'streamed_blocks', 'stream_switches', 'stream_busy', 'irq_count', 'irq_blocks', 'irq_runs', 'irq_runs_bad', 'irq_stale', 'gap_stages')
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--port', default='Melodee')
@@ -32,6 +32,7 @@ with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
                 u = out['underruns']                      # (drum_real.c: a nibble per cause, they wrap at 15)
                 out['underruns'] = {'pad_mid': u & 15, 'key_mid': u >> 4 & 15, 'dry': u >> 8 & 15,
                                     'pad_head': u >> 16 & 15, 'key_head': u >> 20 & 15, 'first_wait': u >> 24 & 15}
+                if 'gap_stages' in out: out['gap_stages'] = '%d -> %d' % (out['gap_stages'] >> 8, out['gap_stages'] & 255)
                 print(json.dumps(out))
                 raise SystemExit(0)
         time.sleep(.005)

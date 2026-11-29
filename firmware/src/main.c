@@ -421,15 +421,24 @@ static void fm1_main(void)
     }
 #endif
 
+#if MELODEE_SD                                  /* a card kit's rings served between the loop's steps too */
+#define CARD_SVC() do { if (card.state == CARD_READY) lcd_svc(); } while (0)
+#else
+#define CARD_SVC() ((void)0)
+#endif
     for (;;) {
         uint32_t m = fm1_ms;
         wire_release();                                 /* last turn's jobs are done with the scratch */
         fm1_wdt_feed();
+        melodee_dbg.stage = 20;
         pattern_poll();
+        melodee_dbg.stage = 21;
 #if MELODEE_SD
         card_poll(fm1_ms);                              /* the m-card's card: looked for, mounted, asked after; before
                                                          * mod_service (a card's synths bound first) */
 #endif
+        CARD_SVC();
+        melodee_dbg.stage = 22;
 #ifdef MODULE_STORE
         mod_service(fm1_ms);                            /* synth modules: the used ones in SRAM, the idle ones out */
 #endif
@@ -455,6 +464,8 @@ static void fm1_main(void)
             uh.msg = 0;
         }
 #endif
+        CARD_SVC();
+        melodee_dbg.stage = 23;
         usb_retry(fm1_ms);
 #if MELODEE_USB_AUDIO
         int usb_change=ua_off_apply(fm1_ms);
@@ -510,6 +521,8 @@ static void fm1_main(void)
                 fm1_enter_uboot();
             }
         }
+        CARD_SVC();
+        melodee_dbg.stage = 24;
         msx_service();                                  /* the synths' SysEx: a frame to its module */
 #if MELODEE_OTA
         ed_service();                                   /* web editor SysEx */
@@ -533,6 +546,8 @@ static void fm1_main(void)
             reset_intended();
             fm1_enter_uboot();
         }
+        CARD_SVC();
+        melodee_dbg.stage = 25;
 #if MELODEE_CDC
         cdc_task();
 #endif
@@ -548,6 +563,7 @@ static void fm1_main(void)
         if (mb_revision != mb_committed) persist_pending = 1;
 #endif
         settings_poll();                              /* queued settings save: only while stopped */
+        CARD_SVC();
         melodee_dbg.stage = 2;
 #if BOARD_SMK37
         smk_pads_sync();                                /* the pads' map and mode (ui_input.c) */
@@ -563,6 +579,7 @@ static void fm1_main(void)
         lcd_svc_on = (uint8_t)rck_live();               /* (a card kit's rings served between the screen's bands;
                                                          * none bound: the screen goes out as before) */
 #endif
+        CARD_SVC();
         ui_draw();
 #if MELODEE_SD
         lcd_svc_on = 0;
