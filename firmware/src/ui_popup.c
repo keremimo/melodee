@@ -526,6 +526,35 @@ static int32_t enum_value(const param_desc_t *d,int32_t rank)
     for(int32_t v=d->min;v<=d->max;v++)if(d->names[v][0] && !rank--)return v;return d->min;
 }
 static struct { uint8_t page, slot; int16_t sel; } vl;
+/* KIT's list with a card in (mod_abi3.h host 7): the kits' names, then the card's kits by name; vl.sel past the
+ * records' last value is a place in the card's folder (pads.c pads_kit_turn's), taken through the knob's own path */
+#if MELODEE_CARD_RINGS
+static int vk_on(const param_desc_t *d) { return d->fmt == F_ENUM && pads_rec_names(d) >= 0 && card_ready(); }
+static int32_t vk_top(const param_desc_t *d) { return pads_rec_names(d) + (int32_t)MOD3_NREC - 1; }
+static int32_t vk_pos(const param_desc_t *d, int32_t v)   /* value v's place: a card kit's by its folder */
+{
+    int32_t c = v - vk_top(d) - 1, at;
+    if (c < 0 || c >= (int32_t)MOD3_NCKIT) return v;
+    at = rck_find(rck_name((uint32_t)c));
+    return vk_top(d) + 1 + (at < 0 ? 0 : at);
+}
+static int32_t vk_rows(const param_desc_t *d) { return enum_rows(d) + (int32_t)rck_n(); }
+static int32_t vk_rank(const param_desc_t *d, int32_t pos)
+{
+    return pos > vk_top(d) ? enum_rows(d) + pos - vk_top(d) - 1 : enum_rank(d, pos);
+}
+static int32_t vk_value(const param_desc_t *d, int32_t rank)
+{
+    return rank >= enum_rows(d) ? vk_top(d) + 1 + rank - enum_rows(d) : enum_value(d, rank);
+}
+#else
+#define vk_on(d) 0
+#define vk_pos(d, v) (v)
+#define vk_rows(d) enum_rows(d)
+#define vk_rank(d, p) enum_rank(d, p)
+#define vk_value(d, r) enum_value(d, r)
+#define vk_top(d) 0
+#endif
 static const param_desc_t *vlist_desc(int16_t **vp) { return page_desc(&PG(vl.page), vl.slot, vp); }
 static void vlist_open(uint8_t page, uint8_t slot)
 {
@@ -536,7 +565,8 @@ static void vlist_open(uint8_t page, uint8_t slot)
     d = vlist_desc(&vp);
     if (!d || !vp)
         return;
-    vl.sel = fx_names(d) && *vp == FX_OFF ? FX_ORDER[1] : *vp;   /* (an empty slot: the effects from the first) */
+    vl.sel = fx_names(d) && *vp == FX_OFF ? FX_ORDER[1] : (int16_t)(vk_on(d) ? vk_pos(d, *vp) : *vp);   /* (an empty
+                                                  * slot: the effects from the first) */
     pop.on = POP_LIST;
     ui.force = 1;
 }
@@ -557,7 +587,9 @@ static void vlist_input(int32_t k1, int32_t k2, uint32_t oct)
     }
     if (k1 && fx_names(d))                              /* (the effects: KNOB 1 the family, KNOB 2 the effect) */
         vl.sel = (int16_t)fxl_family_step(d, vl.sel, k1);
-    if (k2)
+    if (k2 && vk_on(d))
+        vl.sel = (int16_t)vk_value(d, clamp(vk_rank(d, vl.sel) + (k2 > 0 ? 1 : -1), 0, vk_rows(d) - 1));
+    else if (k2)
         vl.sel = (int16_t)(fx_names(d) ? fx_step(d, vl.sel, k2 > 0 ? 1 : -1) :
                            enum_step(d,vl.sel,clamp(vl.sel + (k2 > 0 ? 1 : -1), d->min, d->max)));
     if (fx_names(d) && vl.sel == FX_OFF)                /* (the list holds effects only) */
@@ -566,7 +598,8 @@ static void vlist_input(int32_t k1, int32_t k2, uint32_t oct)
         pop_close();
     } else if (oct & 2u) {                              /* (its page edits it, as if it were shown) */
         uint8_t pg = ui.page;
-        int32_t steps = fx_names(d) ? (int32_t)fx_rank(vl.sel) - (int32_t)fx_rank(*vp) : vl.sel - *vp;
+        int32_t steps = fx_names(d) ? (int32_t)fx_rank(vl.sel) - (int32_t)fx_rank(*vp) :
+                        vk_on(d) ? vl.sel - vk_pos(d, *vp) : vl.sel - *vp;   /* (KIT: places, pads_kit_turn's) */
         ui.page = vl.page;
         if (steps)
             edit_param(vl.slot, steps);
@@ -704,10 +737,18 @@ static void fxl_draw(const param_desc_t *d)
 }
 static const param_desc_t *vl_d;
 static int32_t vl_first, vl_now;
+static uint8_t vl_kit;
 static void vlist_row(uint32_t i, int32_t y)
 {
     char b[20];
-    int32_t v = enum_value(vl_d, (int32_t)i);
+    int32_t v = vl_kit ? vk_value(vl_d, (int32_t)i) : enum_value(vl_d, (int32_t)i);
+#if MELODEE_CARD_RINGS
+    if (vl_kit && v > vk_top(vl_d)) {                   /* (a card kit: its folder's name) */
+        char nm[20];
+        str_cpy(nm, rck_listed((uint32_t)(v - vk_top(vl_d) - 1)), sizeof nm);
+        menu_words(b, nm, sizeof b);
+    } else
+#endif
     menu_words(b, enum_name(vl_d, v), sizeof b);
     pop_row(y, b, 0, v == vl.sel, 0, v == vl_now);
 }
@@ -715,7 +756,7 @@ static void vlist_draw(void)
 {
     int16_t *vp;
     const param_desc_t *d = vlist_desc(&vp);
-    int32_t n, first;
+    int32_t n, first, rows;
     uint32_t sig;
     char b[20];
     if (!d || !vp || !d->names) {
@@ -726,15 +767,17 @@ static void vlist_draw(void)
         fxl_draw(d);
         return;
     }
-    n = enum_rows(d) < POP_VIS ? enum_rows(d) : POP_VIS;
-    sig = (uint32_t)(vl.sel + 1) * 7919u + vl.page * 131u + ux.gen * 977u + ux.pal * 31u;
+    vl_kit = (uint8_t)vk_on(d);
+    rows = vl_kit ? vk_rows(d) : enum_rows(d);
+    n = rows < POP_VIS ? rows : POP_VIS;
+    sig = (uint32_t)(vl.sel + 1) * 7919u + vl.page * 131u + ux.gen * 977u + ux.pal * 31u + (uint32_t)rows * 7u;
     if (!ui.force && sig == pop.sig)
         return;
     pop.sig = sig;
-    first = clamp(enum_rank(d,vl.sel) - POP_VIS / 2, 0, enum_rows(d) - n);
+    first = clamp((vl_kit ? vk_rank(d, vl.sel) : enum_rank(d,vl.sel)) - POP_VIS / 2, 0, rows - n);
     menu_words(b, d->label, sizeof b);
     vl_d = d;
-    vl_now = *vp;
+    vl_now = vl_kit ? vk_pos(d, *vp) : *vp;
     pop_card(POP_ROW + n * POP_ROW + 4, b, "", (uint32_t)first, (uint32_t)n, vlist_row);
 }
 
