@@ -144,7 +144,7 @@ _Static_assert(MOD3_SAME_E(name) && MOD3_SAME_E(page_title) && MOD3_SAME_E(edit)
                MOD3_SAME_E(menv) && MOD3_SAME_E(join) && MOD3_SAME_E(reserve) && MOD3_SAME_E(caps) &&
                MOD3_SAME_E(bend_range) && MOD3_SAME_E(patch_changed) && MOD3_SAME_E(pget) && MOD3_SAME_E(pput) &&
                MOD3_SAME_E(pformat) && MOD3_SAME_E(pactive) && MOD3_SAME_E(draw) && MOD3_SAME_E(sysex) &&
-               MOD3_SAME_E(sysex_dump) && MOD3_SAME_E(rec_check) && MOD3_SAME_E(rec_stream) && MOD3_SAME_E(rec_pad) &&
+               MOD3_SAME_E(sysex_dump) && MOD3_SAME_E(rec_check) && MOD3_SAME_E(rec_stream) && MOD3_SAME_E(rec_pad) && MOD3_SAME_E(rec_edit) &&
                sizeof(engine_t) == sizeof(mod_engine_v3),
                "engine_t is mod_engine_v3 (mod_abi3.h)");
 _Static_assert(P_COUNT == MOD3_P_COUNT && P_E0 == MOD3_P_E0 && NVOICE == MOD3_NVOICE && NPART == MOD3_NPART &&

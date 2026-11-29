@@ -276,6 +276,37 @@ static __attribute__((noinline)) int drk_more(drk_ch_t *c)
 }
 
 #ifndef DRK_CODEC_ONLY
+/* Edit pad's audition (kit_edit.c, main loop: on 0 while it changes the rest): one pad of one kit plays from slice k
+ * (its predictor as it stands there, idx its sample), to end, at gain, as the trim being edited would. A card kit's
+ * pad: its first nraw slices from raw (RAM), the rest from a ring (more) */
+static struct {
+    volatile uint8_t on;
+    uint8_t kit, pad, more, card, nraw;
+    uint32_t k, idx, end;
+    int32_t gain, st[8];
+    uint32_t raw[2u * 64u];
+} drk_pv;
+/* the hit's stream where the audition starts: the slice a card kit's ring goes on from */
+static __attribute__((noinline)) uint32_t drk_pv_at(drk_ch_t *c)
+{
+    for (uint32_t k = 0; k < 4u; k++) {
+        c->h[k] = drk_pv.st[k];
+        c->w[k] = drk_pv.st[4u + k];
+    }
+    c->idx = drk_pv.idx;
+    c->n = drk_pv.end;
+    c->nleft = 0;
+    if (!drk_pv.card) {
+        drk_seek(c, drk_pv.k);
+        return 0;
+    }
+    c->src = drk_pv.raw;
+    c->end = drk_pv.raw + 2u * drk_pv.nraw;
+    c->tail = drk_pv.more;
+    return drk_pv.k + drk_pv.nraw;
+}
+#endif
+#ifndef DRK_CODEC_ONLY
 /* a hit on note at velocity vel */
 static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
 {
@@ -310,8 +341,11 @@ static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
     drk_stream_start(c, s);
     c->nsec = K->NS[sound];
     c->tail = (uint8_t)(K->card >> sound & 1u);
+    uint32_t from = c->hn, pv = drk_pv.on && drk_pv.kit == K->kit && drk_pv.pad == sound;
+    if (pv)                        /* (Edit pad's audition: the trim being edited) */
+        from = drk_pv_at(c);
     if (c->tail)                   /* past its head from the card: the ring claimed now, filled meanwhile */
-        drk_ring_claim(c, MOD3_NSMP + (K->kit - (uint32_t)DK_CARD0) * DRK_NPAD + sound, c->hn);
+        drk_ring_claim(c, MOD3_NSMP + (K->kit - (uint32_t)DK_CARD0) * DRK_NPAD + sound, from);
     /* a harder hit is brighter as well as louder (a recording of one velocity: the player's own touch) */
     int32_t dark = vel < 80u ? (int32_t)(80u - vel) / 2 : 0, v = clamp(q[2] - 64 + s->tone - dark, -64, 63);
     c->lk = v < 0 ? dr_lp1(dr_exp(s->pivot, v, 18)) : DRK_LPOFF;
@@ -319,7 +353,7 @@ static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
     c->hv = v > 0 ? v : 0;
     c->lp = c->hs = 0;
     c->gain = (int32_t)(((int64_t)dr8_level(vel, q[5]) * s->out) >> 12);
-    c->tg = s->gain;
+    c->tg = pv ? drk_pv.gain : s->gain;
     c->level = (uint8_t)(127 - pc[3]);
     c->lane = (uint8_t)lane;
     c->left = (int32_t)drum_event_length;

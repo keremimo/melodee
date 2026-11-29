@@ -33,6 +33,7 @@
 #define KT_SPARE 4096u                                  /* arena bytes left free beside the take's stage */
 static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav, src, hrec; int16_t prev; uint32_t t, f, fed; } ks;
 enum { KR_PAD, KR_SRC, KR_REC, KR_CARD };                  /* the sheet's rows (Clear pad, Delete kit after them) */
+#define KR_EDIT (KT_CARD() ? KR_CARD + 1u : KR_CARD)    /* Edit pad... (Clear pad, Delete kit after it) */
 #if MELODEE_SD
 static int card_ready(void);                            /* card.c */
 static uint32_t card_wav_n(void);
@@ -51,7 +52,8 @@ enum { KLD_OFF, KLD_PREP, KLD_FEED, KLD_END };              /* ks.load: From car
 static volatile struct { uint8_t note, down, news, rel, rels; uint32_t t; } kh;   /* (rel: a note let go: its pad
                                                   * the last struck one's, the press ends: kit_rec_poll) */
 static const sheet_row_t SHEET_KIT[], SHEET_KITC[];
-static int kt_sheet_on(void) { return pop.on == POP_SHEET && (pop.rows == SHEET_KIT || pop.rows == SHEET_KITC); }
+static uint8_t ped_on(void);                            /* rec_edit_ui.c: Edit pad is open */
+static int kt_sheet_on(void) { return (pop.on == POP_SHEET && (pop.rows == SHEET_KIT || pop.rows == SHEET_KITC)) || ped_on(); }
 static void kit_rec_hear(const track_t *t, uint32_t note, uint32_t vel)
 {
     if (!ks.on || t != &trk[ks.trk] || pads_rec(t) < 0)
@@ -87,8 +89,8 @@ static void kt_sheet(uint32_t sel)
         int32_t v = kt_value(ks.slot);
         str_cpy(t, d && d->fmt == F_ENUM && d->names && v >= d->min && v <= d->max ? d->names[v] : "", 6);
     }
-    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 7u);
-    else sheet_open(t, "record", SHEET_KIT, 5u);
+    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 8u);
+    else sheet_open(t, "record", SHEET_KIT, 6u);
     pop.sel = (uint8_t)sel;
 }
 /* the synth's rec_stream (MOD3_TS_*): MOD3_TK_* */
@@ -111,9 +113,11 @@ static void kt_stop(void)
     ks.load = KLD_OFF;
     ks.saving = 0;
 }
+static void ped_release(void);                          /* rec_edit_ui.c */
 static void kt_release(void)
 {
     kt_stop();
+    ped_release();
     UA_MEMORY_GUARD_OFF();
     kt.buf = 0;
     rec_take_stage(0, 0);
@@ -283,7 +287,7 @@ static void kt_clear(void)
     kt_stop();
     if (rec_hidden(kt_slot())) ks.msg = KT_HIDDEN;
     else ks.msg = (uint8_t)(rec_delete_pad(kt_slot()) ? MOD3_TK_FLASH : MOD3_TK_NONE);
-    kt_sheet(KT_CARD() ? KR_CARD + 1u : KR_CARD);
+    kt_sheet(KR_EDIT + 1u);
 }
 #if MELODEE_SD
 static void kt_wav_v(char *b)                           /* From card: the file KNOB 1 picked */
@@ -326,13 +330,18 @@ static void kt_new_card(void)                           /* New card kit: a folde
     kt_sheet(KR_REC);
 }
 #endif
+/* ---- Edit pad (phase 4: its own file, its rows below) ---- */
+#include "rec_edit_ui.c"
+#define KT_EDIT_ROW {"Edit pad\x85", 0, 0, ped_open, 0},
 static const sheet_row_t SHEET_KIT[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Source", kt_src_v, kt_src_turn, kt_src_act, 0},
                                         {"Record", kt_rec_v, 0, kt_arm, 0},
+                                        KT_EDIT_ROW
                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
 #if MELODEE_SD
 static const sheet_row_t SHEET_KITC[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0},
                                          {"Source", kt_src_v, kt_src_turn, kt_src_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
                                          {"From card", kt_wav_v, kt_wav_turn, kt_wav_load, 0},
+                                         KT_EDIT_ROW
                                          {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT},
                                          {"New card kit", 0, 0, kt_new_card, 0}};
 #else
@@ -419,6 +428,7 @@ static void kit_rec_poll(void)
 static void kit_rec_step(void)
 {
     if (!kt_sheet_on()) { kt_release(); return; }
+    if (ped.on) { ped_poll(); return; }                 /* (Edit pad: its job, its sheet) */
     if ((kt.state != KT_OFF || ks.load) && transport_busy() && (!kt.lane || kt.state == KT_PREP || ks.load))
         kt_stop();                                      /* (a take from a track or the mix goes on with the song) */
 #if MELODEE_SD
