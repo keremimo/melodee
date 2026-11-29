@@ -4,10 +4,17 @@
  * records, rec_store.c; a take streamed into a pad's record by the synth as it comes, engine_t.rec_stream), "Record
  * kit..." opens the kit's own sheet:
  *   Pad          KNOB 1 (or OCT+) the pad the next take goes to
+ *   Source       KNOB 1: USB (the computer's or the phone's playback), a track (its output after its level, as the
+ *                four-track USB capture takes it) or Master (the mix before MASTER, as the stereo capture, in mono).
+ *                Neither offers the sound the take is for: a track playing the kit recorded into is not a source, and
+ *                Master leaves such tracks out while its take may run (they fall silent), so no pad feeds itself
  *   Record       OCT+: it waits for audio from the computer or the phone on USB; the take starts at the first hit
  *                and ends at 150 ms of silence, or when the RAM it is encoded into is full ("Full": as long as the
  *                arena has room, so a track that leaves its synth unloaded gives a longer one); it is written once it
- *                has ended and kept at once (the keys play it)
+ *                has ended and kept at once (the keys play it). From a track or Master it is "Ready" once the store
+ *                is: OCT+ starts it there and then, PLAY starts it with the transport, or the first hit does; OCT+
+ *                ends it, or STOP (one PLAY started), or the pad held to start it let go; no silence ends it. The
+ *                transport stops before it is written
  *   From card    (an m-card with WAV files: MELODEE_SD) KNOB 1 picks a file, OCT+ makes it the Pad's take: read,
  *                mixed to mono and resampled to FS as it is fed to the synth, as a take from USB is (card.c card_wav_*)
  *   Clear pad    the pad's take gone (red)
@@ -24,7 +31,8 @@
                                                          * the card takes ~100 ms: 4096 samples a poll fell behind) */
 #define KT_RING 16384u                                  /* the take's ring (bytes): 186 ms the main loop may fall behind */
 #define KT_SPARE 4096u                                  /* arena bytes left free beside the take's stage */
-static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav; int16_t prev; uint32_t t, f, fed; } ks;
+static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav, src, hrec; int16_t prev; uint32_t t, f, fed; } ks;
+enum { KR_PAD, KR_SRC, KR_REC, KR_CARD };                  /* the sheet's rows (Clear pad, Delete kit after them) */
 #if MELODEE_SD
 static int card_ready(void);                            /* card.c */
 static uint32_t card_wav_n(void);
@@ -71,8 +79,8 @@ static void kt_sheet(uint32_t sel)
         int32_t v = kt_value(ks.slot);
         str_cpy(t, d && d->fmt == F_ENUM && d->names && v >= d->min && v <= d->max ? d->names[v] : "", 6);
     }
-    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 5u);
-    else sheet_open(t, "record", SHEET_KIT, 4u);
+    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 6u);
+    else sheet_open(t, "record", SHEET_KIT, 5u);
     pop.sel = (uint8_t)sel;
 }
 /* the synth's rec_stream (MOD3_TS_*): MOD3_TK_* */
@@ -87,6 +95,8 @@ static void kt_stop(void)
 {
     uint8_t st = kt.state;
     kt.state = KT_OFF;
+    kt.cue = 0;
+    ks.hrec = 0;
     if (st == KT_ARMED || st == KT_REC || st == KT_DONE || ks.load == KLD_FEED || ks.load == KLD_END)
         (void)kt_stream(0, 0, MOD3_TS_ABORT);
     if (ks.load >= KLD_FEED) card_wav_close();
@@ -103,8 +113,68 @@ static void kt_release(void)
     resource_release(RES_KIT_STAGE);
     UA_MEMORY_GUARD_ON();
     ks.on = 0;
+    take_src = take_mute = 0;
     if (ks.prev && !rec_used(ks.slot) && pads_rec(&trk[ks.trk]) == (int32_t)ks.slot)
         kt_kit(ks.prev);                                /* nothing kept: the kit it played before */
+}
+/* Source: 0 USB, k + 1 track k, TAKE_MASTER the mix (mix.c take_src). The tracks playing the kit recorded into (the
+ * sheet's own always): no source of the take (Master leaves them out: take_mute) */
+static uint32_t kt_mask(void)
+{
+    uint32_t m = 1u << ks.trk;
+    for (uint32_t k = 0; k < trk_parts(); k++)
+        if (pads_rec(&trk[k]) == (int32_t)ks.slot) m |= 1u << k;
+    return m;
+}
+static int kt_src_ok(uint32_t v)
+{
+    if (!v || v == TAKE_MASTER) return 1;
+    return v - 1u < trk_parts() && trk[v - 1u].engine != ENGI_MIDI && !((kt_mask() >> (v - 1u)) & 1u);
+}
+static void kt_src_v(char *b)
+{
+    if (!ks.src) str_cpy(b, "USB", 10);
+    else if (ks.src == TAKE_MASTER) str_cpy(b, "Master", 10);
+    else { str_cpy(b, "Track ", 10); b[6] = (char)('0' + ks.src); b[7] = 0; }
+}
+static void kt_src_turn(int32_t s)
+{
+    if (kt.state != KT_OFF || ks.load) return;          /* (a take's source stays its own) */
+    uint32_t v = ks.src;
+    do v = (v + (s > 0 ? 1u : TAKE_MASTER)) % (TAKE_MASTER + 1u); while (!kt_src_ok(v));
+    ks.src = (uint8_t)v;
+}
+static void kt_src_act(void) { kt_src_turn(1); kt_sheet(KR_SRC); }
+/* the take's tap as the sheet stands: the mix's lane and the tracks it leaves out while a take from a track or the mix
+ * may run (kit_rec_poll, after each pass) */
+static void kt_tap_sync(void)
+{
+    uint32_t on = ks.on && kt.lane && (kt.state == KT_ARMED || kt.state == KT_REC);
+    take_src = (uint8_t)(on ? ks.src : 0u);
+    take_mute = (uint8_t)(on && ks.src == TAKE_MASTER ? kt_mask() : 0u);
+}
+/* a take from a track or the mix: started now (no pre-roll), or ended (the main loop writes what came) */
+static void kt_now(void)
+{
+    fm1_irq_off();
+    kt.w = 0; kt.n = kt.r = 0; kt.ri = 0; kt.over = 0; kt.quiet = 0; kt.cue = 0;
+    kt.state = KT_REC;
+    fm1_irq_on();
+}
+static void kt_end(void)
+{
+    fm1_irq_off();
+    if (kt.state == KT_REC) kt.state = KT_DONE;
+    fm1_irq_on();
+}
+/* PLAY on the sheet, from a track or the mix (ui_input.c): the transport, a take Ready started with it; 0 not ours */
+static int kit_rec_play(void)
+{
+    if (!ks.on || !kt_sheet_on() || !ks.src || ks.load || kt.state == KT_PREP) return 0;
+    if (transport_busy()) { transport_req = 2; return 1; }
+    if (kt.state == KT_ARMED) kt.cue = 1;
+    transport_req = 1;
+    return 1;
 }
 static void kit_rec_open(void)
 {
@@ -137,10 +207,11 @@ static void kit_rec_open(void)
     kt.state = KT_OFF;
     kt.buf = p;
     kt.cap = b / 2u;
-    ks.slot = (uint8_t)u; ks.pad = 0; ks.msg = MOD3_TK_NONE; ks.saving = 0;
+    ks.slot = (uint8_t)u; ks.pad = 0; ks.msg = MOD3_TK_NONE; ks.saving = 0; ks.hrec = 0;
     kh.news = kh.down = kh.rels = 0; ks.held = 1;
     ks.on = 1;
-    kt_sheet(1);
+    if (!kt_src_ok(ks.src)) ks.src = 0;                 /* (the Source picked before, while it still is one) */
+    kt_sheet(KR_REC);
 }
 static void kt_pad_v(char *b) { str_cpy(b, pads_name(&trk[ks.trk], ks.pad), 8); }
 static void kt_pad_to(uint32_t pad)                     /* the Pad: a take waiting goes to it (made ready again) */
@@ -166,7 +237,7 @@ static void kt_rec_v(char *b)
 {
     static const char *const MSG[] = {0, "Kept", "Too quiet", "No room", "Not saved", "Full", "Cut short", "In use"};
     if (kt.state == KT_PREP) str_cpy(b, "Preparing", 10);
-    else if (kt.state == KT_ARMED) str_cpy(b, "Waiting", 10);
+    else if (kt.state == KT_ARMED) str_cpy(b, !kt.lane ? "Waiting" : kt.cue ? "On PLAY" : "Ready", 10);
     else if (kt.state == KT_REC) { fmt_fix(b, (int32_t)(kt.n * 10u / FS), 1); str_cpy(b + str_len(b), " s", 3); }
     else if (kt.state == KT_DONE) str_cpy(b, "Saving", 10);
     else if (ks.load) str_cpy(b, "Loading", 10);
@@ -179,16 +250,25 @@ static int kt_go(void)                                  /* Record: the store mad
     if (rec_hidden(kt_slot())) { ks.msg = KT_HIDDEN; return 0; }   /* (Delete kit still empties it) */
     ks.msg = MOD3_TK_NONE;
     ks.prep = 0;
+    ks.hrec = 0;
+    kt.lane = (uint8_t)(ks.src != 0);
+    kt.cue = 0;
     kt.state = KT_PREP;
     return 1;
 }
-static void kt_arm(void) { if (kt.state == KT_OFF && !ks.load) kt_go(); kt_sheet(1); }
+static void kt_arm(void)                                /* Record's OCT+: made ready; from a track or the mix: */
+{                                                       /* started, ended */
+    if (kt.state == KT_OFF && !ks.load) kt_go();
+    else if (kt.lane && kt.state == KT_ARMED) kt_now();   /* (cued too: from now) */
+    else if (kt.lane && kt.state == KT_REC) kt_end();
+    kt_sheet(KR_REC);
+}
 static void kt_clear(void)
 {
     kt_stop();
     if (rec_hidden(kt_slot())) ks.msg = KT_HIDDEN;
     else ks.msg = (uint8_t)(rec_delete_pad(kt_slot()) ? MOD3_TK_FLASH : MOD3_TK_NONE);
-    kt_sheet(KT_CARD() ? 3u : 2u);
+    kt_sheet(KT_CARD() ? KR_CARD + 1u : KR_CARD);
 }
 #if MELODEE_SD
 static void kt_wav_v(char *b)                           /* From card: the file KNOB 1 picked */
@@ -206,8 +286,8 @@ static void kt_wav_load(void)                           /* From card's OCT+: the
 {
     if (kt.state != KT_OFF || ks.load) return;
     if (!card_wav_n()) { ui_message("NO WAV ON CARD"); return; }
-    if (kt_go()) { kt.state = KT_OFF; ks.load = KLD_PREP; }   /* (kt_go's checks; its PREP is ours) */
-    kt_sheet(2);
+    if (kt_go()) { kt.state = KT_OFF; kt.lane = 0; ks.load = KLD_PREP; }   /* (kt_go's checks; its PREP is ours) */
+    kt_sheet(KR_CARD);
 }
 #endif
 static void kt_del(void) { kt_stop(); confirm_open(CF_DEL_KIT, ks.slot); }
@@ -215,10 +295,12 @@ static void kit_rec_delete(uint32_t u)                  /* CF_DEL_KIT's answer (
 {
     if (rec_delete(u)) ui_message("NOT DELETED");
 }
-static const sheet_row_t SHEET_KIT[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
+static const sheet_row_t SHEET_KIT[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Source", kt_src_v, kt_src_turn, kt_src_act, 0},
+                                        {"Record", kt_rec_v, 0, kt_arm, 0},
                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
 #if MELODEE_SD
-static const sheet_row_t SHEET_KITC[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
+static const sheet_row_t SHEET_KITC[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0},
+                                         {"Source", kt_src_v, kt_src_turn, kt_src_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
                                          {"From card", kt_wav_v, kt_wav_turn, kt_wav_load, 0},
                                          {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
 #else
@@ -295,11 +377,18 @@ static void kt_load_poll(void)
 /* the main loop: a pad struck (the Pad; held: Record), the store made ready, the take fed to the synth as it comes and
  * kept once it ends, the ring back when the sheet goes. Every change shows through the card's values (sheet_draw
  * redraws it when one differs) */
+static void kit_rec_step(void);
 static void kit_rec_poll(void)
 {
     if (!ks.on) return;
+    kit_rec_step();
+    if (ks.on) kt_tap_sync();
+}
+static void kit_rec_step(void)
+{
     if (!kt_sheet_on()) { kt_release(); return; }
-    if ((kt.state != KT_OFF || ks.load) && transport_busy()) kt_stop();
+    if ((kt.state != KT_OFF || ks.load) && transport_busy() && (!kt.lane || kt.state == KT_PREP || ks.load))
+        kt_stop();                                      /* (a take from a track or the mix goes on with the song) */
 #if MELODEE_SD
     if (ks.load) { kt_load_poll(); return; }
 #endif
@@ -315,8 +404,9 @@ static void kit_rec_poll(void)
     }
     if (kh.down && !ks.held && fm1_ms - kh.t >= KT_HOLD_MS) {   /* held: Record, once a press */
         ks.held = 1;
-        if (kt.state == KT_OFF && ks.pad == hp && kt_go()) pop.sel = 1;
+        if (kt.state == KT_OFF && ks.pad == hp && kt_go()) { pop.sel = KR_REC; ks.hrec = kt.lane; }
     }
+    if (ks.hrec && !kh.down && kt.state == KT_REC) kt_end();   /* (the pad held let go) */
     if (kt.state == KT_PREP) {                          /* the store's room counted ("Preparing" drawn first) */
         if (!kt_drawn()) return;
         int room = rec_take_begin(kt_slot());
@@ -326,6 +416,10 @@ static void kit_rec_poll(void)
         kt.n = kt.r = 0;
         ks.stop = MOD3_TK_NONE;
         kt.state = KT_ARMED;
+        if (ks.hrec) {                                  /* (the pad still held: from now; let go meanwhile: Ready) */
+            if (kh.down) kt_now();
+            else ks.hrec = 0;
+        }
         return;
     }
     if (kt.state == KT_REC || (kt.state == KT_DONE && kt.r != kt.n && !ks.stop)) {
@@ -334,11 +428,14 @@ static void kit_rec_poll(void)
         return;
     }
     if (kt.state != KT_DONE) return;
+    if (kt.lane && transport_busy()) { transport_req = 2; return; }   /* (written once the transport has stopped) */
     if (!kt_drawn()) return;                            /* "Saving" drawn first */
     uint32_t end = kt_stream(0, kt.r, MOD3_TS_END);
     ks.msg = (uint8_t)(end != MOD3_TK_KEPT ? end : ks.stop == MOD3_TK_ROOM ? KT_FULL : kt.over ? KT_CUT : MOD3_TK_KEPT);
     if (ks.stop == MOD3_TK_FLASH) ks.msg = MOD3_TK_FLASH;
     kt.state = KT_OFF;
+    kt.cue = 0;
+    ks.hrec = 0;
     if (end == MOD3_TK_KEPT && pads_rec(&trk[ks.trk]) != (int32_t)ks.slot)
         kt_kit(kt_value(ks.slot));                      /* the track plays the kit it records */
 }

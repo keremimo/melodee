@@ -703,6 +703,8 @@ if sound && [ $TABLES = 1 ]; then
         user_kit_test -O2 $FW
     t "RECORD KIT: USB take trigger/end, device encoder == tools/drum_codec.c, 22/44 kHz, cymbal loop, 11 pads fit, clear" \
         kit_take_test -O2 -DMELODEE_USB_AUDIO=1 $FW -- "$OUT/kit_take_test" build/kit_take_demo
+    t "RECORD KIT SOURCE: track/Master tap == USB stems/mix, output unchanged, mute, armed/cued/now start, stop rules" \
+        take_source_test -O2 $FW
     t "FM6: the DX7's algorithms, pitch, levels, envelopes, modulation; DC, clipping, macros, patches, voices, cost, demos" \
         fm6_test -O2 $FW -- "$OUT/fm6_test" build/fm6_demo
     t "FM6: native fp32 AMS against the double reference, every modulation" fm6_ams_test -O2 $FW
