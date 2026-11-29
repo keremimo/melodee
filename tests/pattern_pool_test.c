@@ -3,6 +3,8 @@
 /* Dense-capacity and seeded state-machine oracle for the actual compressed
  * store, staging handoff and point queries. Host timing is not device timing. */
 #define UI_TEST_NO_MAIN 1
+#define PAT_CHUNKS ((NPART * (NPAT - 1u) + NMIDI * (NPAT_MIDI - 1u)) * PAT_BLOCKS * PAT_BLOCK_CHUNKS)   /* (every inactive
+                                    * bank dense, the pool's machinery at its fullest; the device's is what a record holds) */
 #include "ui_test.c"
 #include <assert.h>
 static pattern_t model[NTRK][NPAT];

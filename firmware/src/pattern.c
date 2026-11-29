@@ -31,7 +31,9 @@
  * save's room (pattern_room), smaller still; pattern_encode refuses a bank the pool cannot take (never past its end). */
 #define PAT_BANKS (NPART * (NPAT - 1u) + NMIDI * (NPAT_MIDI - 1u))
 #define PAT_TAIL_BYTES 14684u
+#ifndef PAT_CHUNKS                              /* (a host fixture of other sizes may set its own) */
 #define PAT_CHUNKS ((PAT_TAIL_BYTES + PAT_BANKS * 32u + PAT_CHUNK_BYTES - 1u) / PAT_CHUNK_BYTES)
+#endif
 #ifndef PAT_RETAINED_MAX
 #define PAT_RETAINED_MAX 960u                  /* (the retained SRAM .noinit leaves; fm1-base: platform/melodee_app.c) */
 #endif

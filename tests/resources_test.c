@@ -76,7 +76,8 @@ static int bank_tests(void)
 {
     int bad=0;
     audio_resources_reset();
-    for(uint32_t b=0;b<RESOURCE_BANKS;b++){
+    for(uint32_t o=0;o<RESOURCE_BANKS;o++){     /* (in the order data takes the banks: each fill lands in its own) */
+        uint32_t b=resource_data_order[o];
         if(b==RESOURCE_CACHE_BANK && !RESOURCE_CACHE_AVAILABLE)continue;
         uint32_t n=(uint32_t)((uintptr_t)resource_banks[b].end-(uintptr_t)resource_banks[b].start);
         uint8_t *p=resource_get(b,n);

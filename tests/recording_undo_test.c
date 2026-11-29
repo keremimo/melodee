@@ -110,6 +110,9 @@ static int motion_only(void)
     }
     led_pos_init();return bad;
 }
+/* block id over the whole of bank b (and only there, whatever order the arena takes the banks in) */
+static void *pin_bank(uint32_t id,uint32_t b,uint32_t bytes)
+{return resource_allocate_impl(id,bytes,0,((1u<<RESOURCE_BANKS)-1u)&~(1u<<b));}
 static int other_banks_and_memory(void)
 {
     int bad=0;undo_fixture(0,0);undo_take_start();input_on(TSEL,60,110);seq_advance(100);input_off(TSEL,60);
@@ -126,14 +129,14 @@ static int other_banks_and_memory(void)
     /* Fill all resource banks, then fail the first snapshot allocation. */
     memset(resource,0,sizeof resource);
     for(uint32_t b=0;b<RESOURCE_BANKS;b++)if(b!=RESOURCE_CACHE_BANK)
-        resource_get(b,(uint32_t)(resource_banks[b].end-resource_banks[b].start));
+        pin_bank(b,b,(uint32_t)(resource_banks[b].end-resource_banks[b].start));
     rec_set(TSEL,1);seq_stop();seq_start();seq_advance(0);input_on(TSEL,60,119);seq_advance(100);input_off(TSEL,60);
     bad+=check("exhausted undo memory leaves recording operational and reports the limitation",recording[0].vel==119&&!recording_undo_state()&&recording_undo_lost);
     memset(resource,0,sizeof resource);input_on(TSEL,62,95);input_off(TSEL,62);rec_set(TSEL,0);
     bad+=check("memory returning mid-take cannot produce a partial-take undo",!recording_undo_state());
     seq_stop();
     undo_fixture(0,0);memset(resource,0,sizeof resource);
-    for(uint32_t b=0;b<3u;b++)resource_get(RES_ENGINE0+1u+b,(uint32_t)(resource_banks[b].end-resource_banks[b].start));
+    for(uint32_t b=0;b<3u;b++)pin_bank(RES_ENGINE0+1u+b,b,(uint32_t)(resource_banks[b].end-resource_banks[b].start));
     undo_take_start();input_on(TSEL,60,105);seq_advance(100);input_off(TSEL,60);
     void *audio=resource_get(RES_ENGINE0,RESOURCE_MAIN_CAPACITY);
     bad+=check("audio memory can reclaim the snapshot rather than losing engine allocation",audio&&resource[RES_ENGINE0].size==RESOURCE_MAIN_CAPACITY&&!recording_undo_state()&&recording_undo_lost);
@@ -235,7 +238,7 @@ static int sparse_storage(void)
     for(uint32_t b=0;b<RESOURCE_BANKS;b++)if(b!=RESOURCE_CACHE_BANK || RESOURCE_CACHE_AVAILABLE){
         uint32_t bytes=(uint32_t)(resource_banks[b].end-resource_banks[b].start);
         if((uintptr_t)u>=(uintptr_t)resource_banks[b].start&&(uintptr_t)u<(uintptr_t)resource_banks[b].end)bytes-=size;
-        resource_allocate(b,bytes);
+        pin_bank(b,b,bytes);
     }
     bad+=check("failed sparse expansion preserves the take and its retryable undo",recording_undo_apply(0)==4&&!memcmp(source,recording,sizeof source)&&resource[RES_RECORD_UNDO].size==size&&recording_undo_state()->signature==signature);
     for(uint32_t b=0;b<RESOURCE_BANKS;b++)resource_release(b);

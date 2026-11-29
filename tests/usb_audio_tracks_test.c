@@ -210,8 +210,9 @@ static void memory_budget(void)
     memset(resource,0,sizeof resource);ua_track_extra=0;ua_reset();
     ua_tracks=ua_tracks_want=0;ua_off=ua_off_want=0;ua_cfg_build();
     usb.up=usb.config=1;ua.cap_alt=1;ua.cw=700;ua.cap[0]=12345;
-    for(uint32_t b=0;b<RESOURCE_BANKS;b++)if(b!=RESOURCE_CACHE_BANK||RESOURCE_CACHE_AVAILABLE)
-        assert(resource_allocate(b,(uint32_t)(resource_banks[b].end-resource_banks[b].start)));
+    for(uint32_t o=0;o<RESOURCE_BANKS;o++){uint32_t b=resource_data_order[o];   /* (the order data takes the banks) */
+        if(b!=RESOURCE_CACHE_BANK||RESOURCE_CACHE_AVAILABLE)
+            assert(resource_allocate(b,(uint32_t)(resource_banks[b].end-resource_banks[b].start)));}
     ua_tracks_set(1,1000);
     assert(ua_off_apply(1600)==2&&usb.up&&usb.config&&ua.cap_alt==1&&ua.cw==700&&ua.cap[0]==12345&&!ua_track_extra&&!resource[RES_USB_TRACKS].size);
     for(uint32_t b=0;b<RESOURCE_BANKS;b++)resource_release(b);

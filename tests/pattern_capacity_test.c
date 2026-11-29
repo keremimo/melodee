@@ -5,6 +5,8 @@
 #define NSTEP 128u
 #define NPAT 16u
 #define NMIDI 0u                               /* (the parts only: 16 x 128 x 8 tracks outgrow the 64 take owners) */
+#define PAT_CHUNKS (NPART * (NPAT - 1u) * PAT_BLOCKS * PAT_BLOCK_CHUNKS)   /* (every inactive bank dense: the device's
+                                               * pool is what a 64-step record holds, pattern.c) */
 #define main hostsim_main
 #include "hostsim.c"
 #undef main
