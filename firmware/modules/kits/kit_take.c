@@ -28,10 +28,15 @@ _Static_assert(KM_NONE == MOD3_TK_NONE && KM_KEPT == MOD3_TK_KEPT && KM_QUIET ==
 static int drum_rec_check(const uint8_t *secs, uint32_t nsec, uint32_t len) { return drk_pad_check(secs, nsec, len); }
 static uint32_t drum_rec_stream(uint32_t u, uint32_t pad, const int16_t *x, uint32_t n, uint32_t op)
 {
-    if (u >= DK_NUSER || pad >= DRK_NPAD)
+    uint32_t card = u >= DK_NUSER;               /* (a card kit's pad: its whole record on the card) */
+    if (u >= DK_NUSER + DK_NCARD || pad >= DRK_NPAD || (card && !drk_rings))
         return KM_FLASH;
     switch (op) {
-    case MOD3_TS_BEGIN: tk_begin(u * DRK_NPAD + pad, pad, n, kt_h_card() > 0 && drk_rings); return KM_NONE;
+    case MOD3_TS_BEGIN:
+        if (card && kt_h_card() <= 0)
+            return KM_FLASH;
+        tk_begin(u * DRK_NPAD + pad, pad, n, card);
+        return KM_NONE;
     case MOD3_TS_FEED: return tk_feed(x, n);
     case MOD3_TS_END: return tk_end();
     default: tk_abort(); return KM_NONE;
@@ -39,5 +44,7 @@ static uint32_t drum_rec_stream(uint32_t u, uint32_t pad, const int16_t *x, uint
 }
 static int drum_rec_pad(uint32_t u, uint32_t pad)
 {
+    if (u >= DK_NUSER && u < DK_NUSER + DK_NCARD && pad < DRK_NPAD)
+        return drk_cpad && !(drk_user_gen & 1u) && drk_cpad[(u - DK_NUSER) * DRK_NPAD + pad].head;
     return u < DK_NUSER && pad < DRK_NPAD && !(drk_user_gen & 1u) && drk_user[u * DRK_NPAD + pad].n;
 }

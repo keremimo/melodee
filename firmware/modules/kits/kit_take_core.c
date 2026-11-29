@@ -10,9 +10,8 @@
  * The includer gives KT_ON (usb_audio_stream.c), drum_enc.c, and the record's calls: kt_h_write(off, src, n) (each
  * payload byte once, src RAM), kt_h_end(slot, len) (published once checked: 0, -2 not playable, -5 no room, -n),
  * kt_h_abort(). Every function here is built for size (TK_SIZE) as tools/size_fns.py builds kit_take.c's.
- * A take the host sends to a memory card (tk_begin's card: mod_abi3.h host 7 take_card) keeps more: 48 dB under each
- * slice's level (TK_SNR_CARD) and every pad at 44.1 kHz, the kick and the toms too; one longer than the card record's
- * head (DRK_HEAD_BYTES) is marked DRK_F_CARD (the host keeps its head in the flash, the whole record on the card). */
+ * A take into a card kit's pad (tk_begin's card: mod_abi3.h host 7, the whole record on the memory card) keeps more:
+ * 48 dB under each slice's level (TK_SNR_CARD) and every pad at 44.1 kHz, the kick and the toms too. */
 enum { KM_NONE, KM_KEPT, KM_QUIET, KM_ROOM, KM_FLASH };   /* a take's end, as the sheet shows it */
 #define TK_SIZE __attribute__((minsize))
 #define TK_SNR 30                                    /* dB under each slice's level */
@@ -34,7 +33,7 @@ static struct {
                                                       * samples the slices written so far hold */
     uint32_t ns, np, hn;                             /* staged samples, words waiting, the half-band's inputs */
     int16_t h[7];                                    /* the half-band's last inputs */
-    uint8_t on, end, card;                           /* a take going on; how it ended early (KM_ROOM, KM_FLASH); to the card */
+    uint8_t on, end;                                 /* a take going on; how it ended early (KM_ROOM, KM_FLASH) */
     int16_t x[TK_STAGE + 64u];
     uint32_t page[TK_PAGE];
 } tk;
@@ -93,7 +92,6 @@ static TK_SIZE void tk_begin(uint32_t slot, uint32_t pad, uint32_t room, uint32_
     memset(&tk, 0, sizeof tk);
     dke_begin(&tk.e, card ? TK_SNR_CARD : TK_SNR, 0);
     tk.slot = slot; tk.pad = pad; tk.half = card ? 0u : (uint32_t)tk_low(pad); tk.room = room;
-    tk.card = (uint8_t)(card != 0u);
     tk.off = DRK_PAD_BYTES;                          /* (the header: last, tk_end) */
     tk.on = 1;
 }
@@ -126,7 +124,6 @@ static TK_SIZE uint32_t tk_end(void)
     H.inc = tk.half ? 16384u : 32768u;
     H.gain = (uint16_t)(32000u * 1024u / tk.peak > 65535u ? 65535u : 32000u * 1024u / tk.peak);
     H.out = TK_PAD[tk.pad][0]; H.pivot = TK_PAD[tk.pad][1];
-    if (tk.card && tk.off > DRK_HEAD_BYTES) H.flags = DRK_F_CARD;   /* (a shorter one: a whole record in the flash) */
     int rc = kt_h_write(0, &H, sizeof H);
     if (!rc) rc = kt_h_end(tk.slot, tk.off);
     if (rc) { if (rc != -2) kt_h_abort(); return rc == -5 ? KM_ROOM : KM_FLASH; }

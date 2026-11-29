@@ -20,7 +20,9 @@ enum { RES_ENGINE0, RES_NOTE_HISTORY = RES_ENGINE0 + NPART, RES_FX0,
 #endif
        RES_PUNCH,
 #if MELODEE_SD
-       RES_CARD_RING,                                 /* card records' rings (rec_card.c), while a hit streams */
+       RES_CARD_RING,                                 /* card kits' rings (rec_card.c), while a hit streams */
+       RES_CARD_KIT0,                                 /* .. their heads, a card kit playing each (MOD3_NCKIT) */
+       RES_CARD_KIT_END = RES_CARD_KIT0 + MOD3_NCKIT - 1u,
 #endif
 #if MELODEE_MSC
        RES_CARD_DRIVE,                                /* GLO > CARD's USB drive (card.c): the card's read ring and write queue */

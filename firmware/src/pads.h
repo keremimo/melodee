@@ -36,10 +36,25 @@ static char rec_nm[MOD3_NREC][8];
 #endif
 #endif
 #if MELODEE_CARD_RINGS
-static mod_rings_v3 rec_ring_tab;
+static mod_rings_v3 rec_ring_tab __attribute__((section(".pool")));
+static mod_cpad_v3 rec_cpad_tab[MOD3_NCKIT * MOD3_RPAD] __attribute__((section(".pool")));   /* card kits' heads
+                                                  * (rec_card.c: RAM it borrows from the audio arena), under rec_gen */
 #define rec_rings (&rec_ring_tab)
+#define rec_cpad ((const mod_cpad_v3 *)rec_cpad_tab)
+static const char *rck_name(uint32_t c);         /* (rec_card.c: card kit slot c's name, "" none) */
+static int card_ready(void);                     /* (card.c) */
+static uint32_t rck_n(void);
+static const char *rck_listed(uint32_t i);
+static int32_t rck_find(const char *name);
+static int32_t rck_bind(const char *name, int quiet, const track_t *self);
+static int32_t rck_of(const track_t *t);
+static const char *rck_project(void);
+static int32_t rck_new(void);
+static int rck_delete(uint32_t c);
+static int rck_ready(uint32_t c);
 #else
 #define rec_rings ((mod_rings_v3 *)0)
+#define rec_cpad ((const mod_cpad_v3 *)0)
 #endif
 #ifndef REC_BASE
 #ifdef FM1_IRQ_TARGET
@@ -61,7 +76,7 @@ static struct {
     int (*take_write)(uint32_t off, const void *src, uint32_t n);
     int (*take_end)(uint32_t slot, uint32_t len);
     void (*take_abort)(void);
-    int (*take_card)(void);                      /* host 7: the take goes to the card */
+    int (*take_card)(void);                      /* host 7: the take goes to the card (a card kit's pad) */
 } rec_hook;
 static int mod_h4_rec_begin(uint32_t slot, uint32_t len) { return rec_hook.begin ? rec_hook.begin(slot, len) : -1; }
 static int mod_h4_rec_write(const void *src, uint32_t n) { return rec_hook.write ? rec_hook.write(src, n) : -1; }

@@ -22,31 +22,10 @@ static int drk_pad_check(const uint8_t *secs, uint32_t nsec, uint32_t len)
     const drk_pad_t *H = (const drk_pad_t *)(const void *)DRK_SEC(secs[0]);
     if (len < DRK_PAD_BYTES || len > nsec * DRK_SECBYTES || len <= (nsec - 1u) * DRK_SECBYTES || (len & 7u))
         return 1;
-    if (H->magic != DRK_PAD_MAGIC || H->bytes != DRK_PAD_BYTES || H->pad >= DRK_NPAD || H->codec != DRK_CODEC_LMS)
-        return 2;
-    if (!H->n || H->inc < 4096u || H->inc > 32768u || !H->gain || H->st < -24 || H->st > 24 ||
-        H->tone < -64 || H->tone > 63 || H->out > 16384u || H->ms > 30000u || H->pivot < 20u || H->pivot > 20000u ||
-        (H->loop_at ? H->loop_at >= H->n : H->loop_slice != 0))
-        return 4;
+    int bad = drk_pad_head(H);
+    if (bad)
+        return bad;
     uint32_t slices = len / 8u, k = DRK_FIRST, idx = 0, looped = !H->loop_at;
-    if (H->flags & ~DRK_F_CARD)
-        return 4;
-    if (H->flags & DRK_F_CARD) {                 /* a card record's head: two whole sectors, its slices walked, the
-                                                  * take going on past them; a host with the card's rings */
-#ifndef DRK_CODEC_ONLY
-        if (!drk_rings)
-            return 8;
-#endif
-        if (nsec != DRK_HEAD_SECS || len != DRK_HEAD_BYTES || H->loop_at)
-            return 8;
-        for (; k < slices; k++) {
-            const uint32_t *w = drk_slice_at(secs, nsec, k);
-            if (!w)
-                return 6;
-            idx += DRK_NS[w[0] >> 30];
-        }
-        return idx < H->n ? 0 : 8;
-    }
     while (idx < H->n) {
         const uint32_t *w = k < slices ? drk_slice_at(secs, nsec, k) : 0;
         if (!w)

@@ -60,18 +60,26 @@ static void kt_kit(int32_t kit)                         /* the sheet's track to 
     load_extend(t);
 }
 static int32_t kt_value(uint32_t u) { const pads_c_t *c = kt_pads(); return c ? c->rec0 + (int32_t)u : 0; }
-static uint32_t kt_slot(void) { return ks.slot * MOD3_RPAD + ks.pad; }   /* the Pad's record */
+static uint32_t kt_slot(void) { return ks.slot * MOD3_RPAD + ks.pad; }   /* the Pad's record (a card kit's: past
+                                                  * MOD3_NSMP, rec_card.c) */
+static int kt_taken(void)                               /* the Pad has a take */
+{
+#if MELODEE_CARD_RINGS
+    if (REC_CARD_SLOT(kt_slot())) return rec_cpad_tab[kt_slot() - MOD3_NSMP].head != 0;
+#endif
+    return rec_tab[kt_slot()].n != 0;
+}
 static void kt_sheet(uint32_t sel)
 {
     char t[12];
     const track_t *k = &trk[ks.trk];
     const pads_c_t *c = kt_pads();
-    if (!rec_name(ks.slot, t, 6)) {                     /* (no name: the selector's name for it, "KIT 1") */
+    if (!rec_name(ks.slot, t, 12)) {                     /* (no name: the selector's name for it, "KIT 1") */
         const param_desc_t *d = c && c->sel >= P_E0 && c->sel < P_E0 + 8u ? track_desc(k, c->sel) : 0;
         int32_t v = kt_value(ks.slot);
         str_cpy(t, d && d->fmt == F_ENUM && d->names && v >= d->min && v <= d->max ? d->names[v] : "", 6);
     }
-    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 5u);
+    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 6u);
     else sheet_open(t, "record", SHEET_KIT, 4u);
     pop.sel = (uint8_t)sel;
 }
@@ -113,6 +121,13 @@ static void kit_rec_open(void)
     uint32_t u = 0, n = c ? c->nrec : 0u;
     if (transport_busy()) { ui_message("STOP FIRST"); return; }
     if (!c || !(c->flags & MOD3_PD_RECORD) || !n) return;
+#if MELODEE_CARD_RINGS
+    if (rck_of(TSEL) >= 0) {                            /* a card kit: its own (its folder there) */
+        uint32_t ck = (uint32_t)rck_of(TSEL);
+        if (!rck_ready(ck)) { ui_say("CARD KIT MISSING", rck_name(ck)); return; }
+        r = (int32_t)(MOD3_NREC + ck);
+    }
+#endif
     if (r >= 0) u = (uint32_t)r;
     else while (u < n && rec_used(u)) u++;              /* (a pad the audio does not list is still the kit's) */
     if (u >= n) { ui_message("8 KITS IN USE"); return; }
@@ -171,7 +186,7 @@ static void kt_rec_v(char *b)
     else if (kt.state == KT_DONE) str_cpy(b, "Saving", 10);
     else if (ks.load) str_cpy(b, "Loading", 10);
     else if (ks.msg) str_cpy(b, MSG[ks.msg], 11);
-    else str_cpy(b, rec_tab[kt_slot()].n ? "Taken" : "Empty", 10);
+    else str_cpy(b, kt_taken() ? "Taken" : "Empty", 10);
 }
 static int kt_go(void)                                  /* Record: the store made ready, then the first hit awaited */
 {
@@ -213,14 +228,31 @@ static void kt_wav_load(void)                           /* From card's OCT+: the
 static void kt_del(void) { kt_stop(); confirm_open(CF_DEL_KIT, ks.slot); }
 static void kit_rec_delete(uint32_t u)                  /* CF_DEL_KIT's answer (ui_input.c) */
 {
+#if MELODEE_CARD_RINGS
+    if (u >= MOD3_NREC) { if (rck_delete(u - MOD3_NREC)) ui_message("NOT DELETED"); return; }
+#endif
     if (rec_delete(u)) ui_message("NOT DELETED");
 }
+#if MELODEE_CARD_RINGS
+static void kt_new_card(void)                           /* New card kit: a folder of its own, the track plays it */
+{
+    int32_t c;
+    if (kt.state != KT_OFF || ks.load) return;
+    if ((c = rck_new()) < 0) return;
+    kt_kit(kt_value(MOD3_NREC + (uint32_t)c));
+    ks.slot = (uint8_t)(MOD3_NREC + (uint32_t)c);
+    ks.pad = 0;
+    ks.msg = MOD3_TK_NONE;
+    kt_sheet(1);
+}
+#endif
 static const sheet_row_t SHEET_KIT[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
 #if MELODEE_SD
 static const sheet_row_t SHEET_KITC[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
                                          {"From card", kt_wav_v, kt_wav_turn, kt_wav_load, 0},
-                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
+                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT},
+                                         {"New card kit", 0, 0, kt_new_card, 0}};
 #else
 static const sheet_row_t SHEET_KITC[1];
 #endif

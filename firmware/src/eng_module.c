@@ -256,7 +256,7 @@ static const mod_host_v3 MOD_HOST3 = {
     .stereo = MOD3_CALL(int32_t *(*)(const mod_part_v3 *), mix_h_stereo),
     .rec_list = rec_list, .take_begin = mod_h6_take_begin, .take_write = mod_h6_take_write, .take_end = mod_h6_take_end,
     .take_abort = mod_h6_take_abort,
-    .rings = rec_rings, .take_card = MELODEE_CARD_RINGS ? mod_h7_take_card : 0,
+    .rings = rec_rings, .take_card = MELODEE_CARD_RINGS ? mod_h7_take_card : 0, .cpad = rec_cpad,
 };
 
 /* a stored module's engine while it is not in SRAM: its lists' names come from its file (eng_name), its sounds keep

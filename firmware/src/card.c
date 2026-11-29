@@ -55,11 +55,16 @@ static char card_mods[NMOD][13] __attribute__((section(".pool")));   /* slot k's
 #define card_mods_unbind() ((void)0)
 #endif
 #ifdef REC_STORE
-static void rcd_poll(uint32_t now);                     /* (rec_card.c: card records' rings and takes) */
+static void rcd_poll(uint32_t now);                     /* (rec_card.c: card kits' rings and takes) */
 static void rcd_lost(void);
+static void rck_mounted(void);
+static int rck_live(void);
 #else
 #define rcd_poll(now) ((void)0)
 #define rcd_lost() ((void)0)
+#define rck_mounted() ((void)0)
+#define rck_live() 0
+static void lcd_svc(void) {}
 #endif
 static void card_lost(void)
 {
@@ -135,6 +140,8 @@ static void card_start(void)
     card_scan();
     card_mods_bind();
     if (card.state == CARD_READY)
+        rck_mounted();                                  /* (the card kits playing: their heads from this card) */
+    if (card.state == CARD_READY)
         ui_message("CARD READY");
     else if (card.state == CARD_NOFS)
         ui_say("CARD NOT FAT32", "FORMAT IT ON A COMPUTER");
@@ -153,7 +160,7 @@ static void card_poll(uint32_t now)
     }
 #endif
     if (card.state == CARD_READY)
-        rcd_poll(now);                                  /* (every pass: a card record's rings topped up) */
+        rcd_poll(now);                                  /* (every pass: a card kit's rings topped up) */
     if (!card.look && now - card.t < CARD_POLL_MS)
         return;
     card.t = now;

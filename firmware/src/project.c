@@ -618,7 +618,8 @@ static uint32_t proj_patch_get(const project_t *p, uint32_t k, uint32_t e, uint8
     case MOD_SCH_STORE_PROGRAM: memcpy(v, p->p5[k], PROJ_PROGRAM_BYTES); return PROJ_PROGRAM_BYTES;
     case MOD_SCH_STORE_KIT: memcpy(v, p->drum[k], PROJ_KIT_BYTES); return PROJ_KIT_BYTES;
     default:                                       /* (no 1.x format: the patch FBKR's end block kept, pattern_store.c) */
-        if (k < PROJ_TRK && bank_blob[k] && bank_blob_eng[k] == e && bank_blob_len[k] <= MOD3_PATCH_MAX) {
+        if (k < PROJ_TRK && bank_blob[k] && bank_blob_eng[k] == e && bank_blob_len[k] <= MOD3_PATCH_MAX &&
+            !bank_is_ckn(bank_blob[k], bank_blob_len[k])) {
             memcpy(v, bank_blob[k], bank_blob_len[k]);
             return bank_blob_len[k];
         }
@@ -951,6 +952,16 @@ static int project_restore_runtime(const project_t *input)
     undo_depth--;
     sync_reload = 1;
     ui.force = 1;
+#if MELODEE_CARD_RINGS
+    {
+        const char *miss = rck_project();               /* its card kits by name (rec_card.c) */
+        if (miss) {
+            for (k = 0; k < PROJ_TRK; k++) bank_blob[k] = 0;
+            ui_say("CARD KIT MISSING", miss);
+            return 0;
+        }
+    }
+#endif
     for (k = 0; k < PROJ_TRK; k++)
         bank_blob[k] = 0;                           /* (the end block's patches are in the parts now) */
     ui_message("LOADED");

@@ -1,18 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
-/* Card records (mod_abi3.h host 7; firmware/src/rec_card.c, rec_store.c rec_card; SAMPLER's drum_real.c rings,
- * kit_take_core.c card takes) on a simulated NOR flash and a simulated FAT card (the few FatFs calls rec_card.c makes,
- * over RAM files): a take with the card in is written to the card as it is encoded (nothing waits for its end in RAM
- * past the head), its head kept as the pad's flash record, the file named after that record's CRC and holding the
- * whole record (the head's bytes the same); card takes keep 48 dB and 44.1 kHz (a kick too); one as short as a head is
- * a whole flash record. Played through the rings with the main loop topping them up between frames, a card hit is bit
- * for bit the same record played whole from the flash; every ring is let go when its hit ends. A main loop that falls
- * behind, the card taken out mid-hit, or no ring free: the hit fades (no step), each counts an underrun, and a claim
- * nobody reads is taken back. A new take over a card pad, Clear pad: the old file goes. A card that fails mid-take
- * keeps nothing; no card: the take is a flash take as before. */
+/* Card kits (mod_abi3.h host 7; firmware/src/rec_card.c, rec_store.c REC_CARD_SLOT; SAMPLER's drum_real.c heads +
+ * rings, kit_take_core.c card takes) on a simulated NOR flash and a simulated FAT card (the FatFs calls rec_card.c
+ * makes, over RAM files and folders): a card kit is a folder MELODEE/KITS/<name>/ of PADnn.MPD files, no byte of it in
+ * the flash; its pads' heads (the first RCK_HEAD bytes) are read into RAM borrowed from the arena when the kit is
+ * picked. A take into a card kit's pad is written to the card as it is encoded (48 dB, a kick at 44.1 kHz). A hit
+ * plays its head from RAM and the rest through a ring the main loop tops up: bit for bit the same record played whole
+ * from the flash, with the main loop's passes up to the head's length apart. Later than that, the card out mid-hit, or
+ * no ring free: the hit fades (no step), each counts an underrun; a claim nobody reads is taken back. Four slots: a kit
+ * picked when they are full takes the one picked longest ago that no other track plays; none: refused. A kit not on
+ * the card keeps its slot and its name, silent, until a card that has it comes in. A project names its card kits; the
+ * KIT knob walks KIT 1..8, then the card's kits by name. */
 static unsigned char nor[0x100000];
 #define REC_BASE ((const uint8_t *)nor)
-#define MELODEE_CARD_RINGS 1                     /* (the host build's SAMPLER reads rec_rings) */
+#define MELODEE_SD 1                             /* (the arena's card handles; pads.h: MELODEE_CARD_RINGS) */
 #ifndef MELODEE_USB_AUDIO
 #define MELODEE_USB_AUDIO 1
 #endif
@@ -31,34 +32,47 @@ static int st_prog(uint32_t off, const void *src, uint32_t n)
 #include "../firmware/src/storage.c"
 #include "../firmware/src/rec_store.c"
 
-/* ---- a card: FatFs's calls rec_card.c makes, over RAM files ---- */
+/* ---- a card: the FatFs calls rec_card.c makes, over RAM files and folders ---- */
 typedef unsigned int UINT;
 typedef unsigned char BYTE;
 typedef uint32_t FSIZE_t;
-typedef enum { FR_OK, FR_DISK_ERR, FR_NO_FILE, FR_EXIST } FRESULT;
+typedef enum { FR_OK, FR_DISK_ERR, FR_NO_FILE, FR_EXIST, FR_DENIED } FRESULT;
 #define FA_READ 1u
 #define FA_WRITE 2u
 #define FA_CREATE_ALWAYS 8u
-#define NFILE 24
-static struct { char name[40]; uint8_t *d; uint32_t size, cap; uint8_t used; } fs[NFILE];
+#define AM_HID 0x02u
+#define AM_SYS 0x04u
+#define AM_DIR 0x10u
+#define NFILE 64
+static struct { char name[64]; uint8_t *d; uint32_t size, cap; uint8_t used, dir; } fs[NFILE];
 typedef struct { int k; uint32_t pos; uint8_t open; } FIL;
-typedef struct { uint32_t fsize; } FILINFO;
+typedef struct { char fname[64], altname[13]; uint8_t fattrib; uint32_t fsize; } FILINFO;
+typedef struct { char path[64]; int k; } DIR;
 static int fs_fail_writes = -1;                  /* writes that succeed before the card fails (-1 never) */
-static uint32_t fs_reads, fs_read_bytes;
+static uint32_t fs_reads;
 static int fs_find(const char *p)
 {
     for (int k = 0; k < NFILE; k++) if (fs[k].used && !strcmp(fs[k].name, p)) return k;
     return -1;
 }
-static FRESULT f_mkdir(const char *p) { (void)p; return FR_OK; }
+static int fs_new(const char *p, uint8_t dir)
+{
+    int k;
+    for (k = 0; k < NFILE && fs[k].used; k++) {}
+    if (k == NFILE) return -1;
+    fs[k].used = 1; fs[k].dir = dir; fs[k].size = 0;
+    snprintf(fs[k].name, sizeof fs[k].name, "%s", p);
+    return k;
+}
+static FRESULT f_mkdir(const char *p) { return fs_find(p) >= 0 ? FR_EXIST : fs_new(p, 1) < 0 ? FR_DISK_ERR : FR_OK; }
 static FRESULT f_open(FIL *f, const char *p, BYTE mode)
 {
     int k = fs_find(p);
+    if (k >= 0 && fs[k].dir) return FR_DENIED;
     if (mode & FA_CREATE_ALWAYS) {
-        if (k < 0) for (k = 0; k < NFILE && fs[k].used; k++) {}
-        if (k == NFILE) return FR_DISK_ERR;
-        fs[k].used = 1; fs[k].size = 0;
-        snprintf(fs[k].name, sizeof fs[k].name, "%s", p);
+        if (k < 0) k = fs_new(p, 0);
+        if (k < 0) return FR_DISK_ERR;
+        fs[k].size = 0;
     } else if (k < 0) return FR_NO_FILE;
     f->k = k; f->pos = 0; f->open = 1;
     return FR_OK;
@@ -75,7 +89,7 @@ static FRESULT f_read(FIL *f, void *dst, UINT n, UINT *got)
     if (!f->open) return FR_DISK_ERR;
     *got = n < left ? n : left;
     memcpy(dst, fs[f->k].d + f->pos, *got);
-    f->pos += *got; fs_reads++; fs_read_bytes += *got;
+    f->pos += *got; fs_reads++;
     return FR_OK;
 }
 static FRESULT f_write(FIL *f, const void *src, UINT n, UINT *w)
@@ -87,9 +101,23 @@ static FRESULT f_write(FIL *f, const void *src, UINT n, UINT *w)
     f->pos += n; *w = n;
     return FR_OK;
 }
+static FRESULT f_truncate(FIL *f) { fs[f->k].size = f->pos; return FR_OK; }
 static FRESULT f_close(FIL *f) { f->open = 0; return FR_OK; }
-static FRESULT f_unlink(const char *p) { int k = fs_find(p); if (k < 0) return FR_NO_FILE; fs[k].used = 0; return FR_OK; }
-static FRESULT f_stat(const char *p, FILINFO *fi) { int k = fs_find(p); if (k < 0) return FR_NO_FILE; fi->fsize = fs[k].size; return FR_OK; }
+static int fs_children(const char *p)
+{
+    int n = 0;
+    size_t l = strlen(p);
+    for (int k = 0; k < NFILE; k++) n += fs[k].used && !strncmp(fs[k].name, p, l) && fs[k].name[l] == '/';
+    return n;
+}
+static FRESULT f_unlink(const char *p)
+{
+    int k = fs_find(p);
+    if (k < 0) return FR_NO_FILE;
+    if (fs[k].dir && fs_children(p)) return FR_DENIED;
+    fs[k].used = 0;
+    return FR_OK;
+}
 static FRESULT f_rename(const char *a, const char *b)
 {
     int k = fs_find(a);
@@ -98,15 +126,55 @@ static FRESULT f_rename(const char *a, const char *b)
     snprintf(fs[k].name, sizeof fs[k].name, "%s", b);
     return FR_OK;
 }
+static FRESULT f_opendir(DIR *d, const char *p)
+{
+    int k = fs_find(p);
+    if (k < 0 || !fs[k].dir) return FR_NO_FILE;
+    snprintf(d->path, sizeof d->path, "%s", p);
+    d->k = 0;
+    return FR_OK;
+}
+static FRESULT f_readdir(DIR *d, FILINFO *fi)
+{
+    size_t l = strlen(d->path);
+    fi->fname[0] = 0;
+    for (; d->k < NFILE; d->k++) {
+        const char *nm = fs[d->k].name;
+        if (!fs[d->k].used || strncmp(nm, d->path, l) || nm[l] != '/' || strchr(nm + l + 1u, '/')) continue;
+        snprintf(fi->fname, sizeof fi->fname, "%s", nm + l + 1u);
+        snprintf(fi->altname, sizeof fi->altname, "%.6s~1", nm + l + 1u);
+        fi->fattrib = fs[d->k].dir ? AM_DIR : 0;
+        fi->fsize = fs[d->k].size;
+        d->k++;
+        break;
+    }
+    return FR_OK;
+}
+static FRESULT f_closedir(DIR *d) { (void)d; return FR_OK; }
 #define f_size(f) (fs[(f)->k].size)
-static uint32_t fs_files(void) { uint32_t n = 0; for (int k = 0; k < NFILE; k++) n += fs[k].used; return n; }
+static uint32_t fs_files(void) { uint32_t n = 0; for (int k = 0; k < NFILE; k++) n += fs[k].used && !fs[k].dir; return n; }
+static int fs_put(const char *p, const uint8_t *b, uint32_t n)
+{
+    FIL f;
+    UINT w;
+    return f_open(&f, p, FA_WRITE | FA_CREATE_ALWAYS) || f_write(&f, b, n, &w) || f_close(&f);
+}
 /* card.c's, as rec_card.c reads them */
 enum { CK_CARD };
 static const char *const CARD_SUB[1] = {"MELODEE"};
-static struct { uint32_t free_kb; } card = {32u * 1024u * 1024u};
+static struct { uint32_t free_kb, gen; } card = {32u * 1024u * 1024u, 1u};
 static int card_in = 1;
 static int card_ready(void) { return card_in; }
-#define RES_CARD_RING RES_PUNCH                  /* (the host build's arena has no card: a handle no other part uses here) */
+/* the UI's and the project's, as rec_card.c calls them */
+static char said[2][32];
+static void ui_say(const char *a, const char *b) { snprintf(said[0], 32, "%s", a); snprintf(said[1], 32, "%s", b); }
+static void ui_message(const char *a) { ui_say(a, ""); }
+static void lcd_sync(void) {}
+#define PROJ_TRK NPART
+#define BANK_CKN 0x314E4B43u
+static const uint8_t *bank_blob[PROJ_TRK];
+static uint16_t bank_blob_len[PROJ_TRK];
+static int bank_is_ckn(const uint8_t *b, uint32_t len) { uint32_t m; if (!b || len < 5u) return 0; memcpy(&m, b, 4); return m == BANK_CKN; }
 #ifndef UA_MEMORY_GUARD_OFF
 #define UA_MEMORY_GUARD_OFF() ((void)0)
 #define UA_MEMORY_GUARD_ON() ((void)0)
@@ -116,7 +184,7 @@ static void fm1_irq_on(void) {}
 #include "../firmware/src/rec_card.c"
 
 static int fails;
-static void check(const char *s, int ok) { printf("CARD RING: %-86s %s\n", s, ok ? "ok" : "FAIL"); fails += !ok; }
+static void check(const char *s, int ok) { printf("CARD RING: %-90s %s\n", s, ok ? "ok" : "FAIL"); fails += !ok; }
 static uint32_t lcg = 777u;
 static int32_t noise(void) { lcg = lcg * 1664525u + 1013904223u; return (int32_t)(lcg >> 16) - 32768; }
 #define LONG (FS * 12u)
@@ -153,27 +221,18 @@ static uint32_t take(uint32_t u, uint32_t pad, const int16_t *x, uint32_t n, int
     }
     return stream(u, pad, 0, at, MOD3_TS_END);
 }
-static const drk_pad_t *pad_head(uint32_t s)
+static int pad_file(uint32_t c, uint32_t pad)   /* card kit slot c's pad file, -1 none */
 {
-    return rec_tab[s].n ? (const drk_pad_t *)(const void *)DRK_SEC(rec_list[rec_tab[s].at]) : 0;
-}
-static int card_file(uint32_t s)                 /* pad record s's card file, -1 none */
-{
-    char p[32];
-    uint32_t key = rec_card_key(s);
-    if (!key) return -1;
-    rcd_name(p, key);
+    char p[64];
+    rck_path(p, rck[c].name, (int32_t)pad);
     return fs_find(p);
 }
-/* a file's whole record decoded as the player's channel decodes contiguous slices */
+/* a record's bytes decoded as the player's channel decodes contiguous slices */
 static uint32_t decode_bytes(const uint8_t *b, int16_t *out)
 {
-    static uint8_t flat[0x40000];
     const drk_pad_t *H = (const drk_pad_t *)(const void *)b;
     drk_ch_t c;
-    (void)flat;
     memset(&c, 0, sizeof c);
-    for (uint32_t k = 0; k < 4u; k++) c.h[k] = 0;
     c.w[2] = -(1 << 13); c.w[3] = 1 << 14;
     c.src = (const uint32_t *)(const void *)(b + DRK_PAD_BYTES);
     c.end = c.src + 2u * 0x7FFFFFF;
@@ -187,25 +246,27 @@ static double snr_db(const int16_t *a, const int16_t *b, uint32_t n)
     for (uint32_t i = 0; i < n; i++) { s += (double)a[i] * a[i]; e += (double)(a[i] - b[i]) * (a[i] - b[i]); }
     return e ? 10.0 * log10(s / e) : 99.0;
 }
+static int32_t kitv(uint32_t u) { return (int32_t)(DK_USER0 + u); }   /* KIT value: 0..7 KIT 1..8, 8 + c card slot c */
 static void kit_on(uint32_t u)
 {
     host_tracks_init();
     for (uint32_t p = 0; p < NPART; p++) memset(trk[p].v, 0, NVOICE * sizeof *trk[p].v);
     eng_state_reset();
-    host_preset(&trk[0], ENGI_SAMPLER, 0);
-    trk[0].p[P_E0] = (int16_t)(DK_USER0 + u);
+    for (uint32_t k = 0; k < NTRK; k++) { host_preset(&trk[k], ENGI_SAMPLER, 0); trk[k].p[P_E0] = (int16_t)kitv(0); }
+    trk[0].p[P_E0] = (int16_t)kitv(u);
 }
 static uint32_t now_ms;
 /* nb blocks of the track into buf (0: none); the main loop's pass every `every` blocks (0: never), fm1_ms counting */
 static void run(int32_t *buf, uint32_t nb, uint32_t every)
 {
     int32_t o[CTL];
+    static uint64_t smp;
     for (uint32_t i = 0; i < nb; i++) {
         track_render(&trk[0], o, CTL);
         if (buf) memcpy(buf + i * CTL, o, sizeof o);
-        static uint64_t smp;
         smp += CTL;
         now_ms = (uint32_t)(smp * 1000u / FS);
+        fm1_ms = now_ms;
         if (every && (i % every) == every - 1u) rcd_poll(now_ms);
     }
 }
@@ -214,12 +275,6 @@ static uint32_t rings_held(void)
     uint32_t n = 0;
     for (uint32_t k = 0; k < MOD3_RING_N; k++) n += rec_rings->r[k].req != 0;
     return n;
-}
-static int32_t max_step(const int32_t *y, uint32_t a, uint32_t b)
-{
-    int32_t m = 0;
-    for (uint32_t i = a + 1u; i < b; i++) { int32_t d = abs(y[i] - y[i - 1u]); if (d > m) m = d; }
-    return m;
 }
 /* the largest level in the 8 samples before the sound's end, against the take's peak: a hit cut short is a click (a
  * fade is DRK_CHOKE's 128 samples, a choked hat's) */
@@ -236,98 +291,115 @@ static uint32_t last_loud(const int32_t *y, uint32_t n, int32_t lim)
     for (uint32_t i = 0; i < n; i++) if (abs(y[i]) > lim) at = i;
     return at;
 }
+static uint32_t nor_used(void) { uint32_t n = 0; for (uint32_t i = 0; i < sizeof nor; i++) n += nor[i] != 0xFF; return n; }
+static uint32_t head_ms(uint32_t c, uint32_t pad)   /* slot c's pad's head in RAM, ms of sound */
+{
+    const mod_cpad_v3 *q = &rec_cpad[c * MOD3_RPAD + pad];
+    const drk_pad_t *H = (const drk_pad_t *)(const void *)q->head;
+    uint32_t n = 0;
+    if (!H) return 0;
+    for (uint32_t k = DRK_FIRST; k < q->n && n < H->n; k++) n += DRK_NS[q->head[2u * k] >> 30];
+    return n * 1000u / (H->inc == 32768u ? FS : FS / 2u);
+}
 
 int main(void)
 {
     static uint8_t stage[FS * 4u];
     static int32_t ref[FS * 8u], got[FS * 8u];
-    const uint32_t S = 0u * MOD3_RPAD + 0u;      /* KIT 1's kick: a card take */
     const uint32_t NB = FS * 7u / CTL;           /* blocks rendered: past the 6 s take's end */
     int room;
     memset(nor, 0xFF, sizeof nor);
     rec_scan();
     rec_take_stage(stage, sizeof stage);
     rcd_poll(0);                                 /* (the card's hooks, as the main loop sets them) */
-    check("host 7: the card's rings in the host table, SAMPLER takes them", MOD_HOST3.rings == rec_rings &&
-          MOD_HOST3.take_card == mod_h7_take_card && MOD3_HOST_SIZE(7u) == sizeof(mod_host_v3) &&
-          MOD3_HOST_SIZE(6u) == __builtin_offsetof(mod_host_v3, rings) && MOD3_CARD_HEAD == 8112u);
+    check("host 7: the card's rings and card kits' heads in the host table, SAMPLER takes them",
+          MOD_HOST3.rings == rec_rings && MOD_HOST3.cpad == rec_cpad && MOD_HOST3.take_card == mod_h7_take_card &&
+          MOD3_HOST_SIZE(7u) == sizeof(mod_host_v3) && MOD3_HOST_SIZE(6u) == __builtin_offsetof(mod_host_v3, rings) &&
+          MOD3_NCKIT == 4u && DK_KIT_MAX == DK_USER0 + 11u && !strcmp(N_DRUM_KIT[DK_USER0 + 8u], "CARD 1"));
 
-    {   /* a card take: written as it comes, its head in the flash, the whole record on the card */
-        uint32_t n = steady(src, FS * 6u, 0.8f), files = fs_files();
-        uint32_t r = take(0, 0, src, n, &room);
-        const drk_pad_t *H = pad_head(S);
-        int f = card_file(S);
-        st_hdr_t h;
-        int copy = st_current(rec_pad_obj(S), &h);
-        printf("CARD RING:   a 6 s kick: room %d B, flash head %u B in %u sectors, card file %u B\n", room,
-               copy >= 0 ? h.len : 0u, rec_tab[S].n, f >= 0 ? fs[f].size : 0u);
-        check("kept; its room the card's, not the stage's or the flash's", r == MOD3_TK_KEPT && room > (int)sizeof stage &&
-              room > (int)(ST_LN * 4096u));
-        check("its flash record is the head: two sectors, MOD3_CARD_HEAD bytes, marked DRK_F_CARD",
-              H && rec_tab[S].n == 2u && copy >= 0 && h.len == MOD3_CARD_HEAD && (H->flags & DRK_F_CARD) && H->n > FS * 5u);
-        check("a kick at 44.1 kHz on the card (a flash take's is 22.05)", H && H->inc == 32768u);
-        check("the card file: MELODEE/PADS/<head CRC>.MPD, the whole record, no TAKE.TMP left", f >= 0 &&
-              fs[f].size > MOD3_CARD_HEAD * 4u && fs_find(RCD_TMP) < 0 && fs_files() == files + 1u &&
-              !strncmp(fs[f].name, "MELODEE/PADS/", 13));
-        uint8_t head[MOD3_CARD_HEAD];
-        check("... its first MOD3_CARD_HEAD bytes are the flash head's", f >= 0 && copy >= 0 &&
-              !st_read_range(rec_pad_obj(S), (uint32_t)copy, 0, head, MOD3_CARD_HEAD) && !memcmp(head, fs[f].d, MOD3_CARD_HEAD));
+    {   /* a new card kit: its folder, bound to slot 0 */
+        card_in = 0;
+        int32_t c0 = rck_new();
+        card_in = 1;
+        check("no card: no card kit (NO CARD)", c0 < 0 && !strcmp(said[0], "NO CARD"));
+        kit_on(0);
+        int32_t c = rck_new();
+        check("a new card kit: MELODEE/KITS/KIT 001/, slot 0, listed after KIT 8", c == 0 && fs_find("MELODEE/KITS/KIT 001") >= 0 &&
+              rck_n() == 1u && !strcmp(rck_listed(0), "KIT 001") && !strcmp(rck_name(0), "KIT 001") && rck_ready(0));
+    }
+
+    {   /* a take into the card kit's kick: on the card as it comes, no flash used */
+        uint32_t n = steady(src, FS * 6u, 0.8f), used = nor_used();
+        kit_on(8);
+        uint32_t r = take(8, 0, src, n, &room);
+        int f = pad_file(0, 0);
+        const drk_pad_t *H = f >= 0 ? (const drk_pad_t *)(const void *)fs[f].d : 0;
+        printf("CARD RING:   a 6 s kick on a card kit: room %d B, PAD01.MPD %u B, head %u B in RAM (%u ms), flash bytes +%u\n",
+               room, f >= 0 ? fs[f].size : 0u, rck[0].bytes, head_ms(0, 0), nor_used() - used);
+        check("kept; its room the card's, not the stage's or the flash's; not a byte in the flash", r == MOD3_TK_KEPT &&
+              room > (int)sizeof stage && room > (int)(ST_LN * 4096u) && nor_used() == used);
+        check("PAD01.MPD the whole record, no TAKE.TMP left; a kick at 44.1 kHz (a flash take's is 22.05)",
+              H && H->n > FS * 5u && H->inc == 32768u && fs_find("MELODEE/KITS/KIT 001/TAKE.TMP") < 0);
+        check("its head in RAM: the file's first RCK_HEAD bytes, >= 25 ms of sound", f >= 0 && rec_cpad[0].head &&
+              rec_cpad[0].n == RCK_HEAD / 8u && !memcmp(rec_cpad[0].head, fs[f].d, RCK_HEAD) && rck[0].bytes == RCK_HEAD &&
+              head_ms(0, 0) >= 25u);
         if (f >= 0) memcpy(file_copy, fs[f].d, fs[f].size);
         uint32_t m = f >= 0 ? decode_bytes(fs[f].d, dec) : 0;
-        double q = m ? snr_db(src, dec, m) : 0;
-        double bits = f >= 0 ? (fs[f].size - DRK_PAD_BYTES) * 8.0 / m : 0.0;
-        /* the same sound as a flash take (no card): 30 dB, at the flash's rate */
-        card_in = 0;
+        double q = m ? snr_db(src, dec, m) : 0, bits = f >= 0 ? (fs[f].size - DRK_PAD_BYTES) * 8.0 / m : 0.0;
+        /* the same sound as a flash take: 30 dB, at the flash's rate */
         uint32_t r2 = take(0, 1, src, n, &room);
         uint32_t m2 = r2 == MOD3_TK_KEPT ? decode_bytes(stage, dec + LONG / 2u) : 0;   /* (the stage keeps its bytes) */
         double q2 = m2 ? snr_db(src, dec + LONG / 2u, m2 < LONG / 2u ? m2 : LONG / 2u) : 0;
-        card_in = 1;
         rec_delete_pad(1u);
-        printf("CARD RING:   the card take decodes at %.1f dB SNR, %.2f bits a sample (the same as a flash take: %.1f dB)\n",
-               q, bits, q2);
+        printf("CARD RING:   the card take decodes at %.1f dB SNR, %.2f bits a sample, %.0f kB/s streamed (a flash take: %.1f dB)\n",
+               q, bits, bits * FS / 8.0 / 1000.0, q2);
         check("the card take keeps more than a flash take (48 dB asked, the codec's deepest slices at most)",
               m >= n - 512u && (q > 42.0 || bits > 4.5) && q > q2 + 4.0);
     }
 
-    {   /* played: the head from the flash, the tail through a ring the main loop tops up */
-        const uint32_t R = 1u * MOD3_RPAD + 0u;  /* KIT 2's kick: the same record whole in the flash */
-        int f = card_file(S), rc;
+    const uint32_t R = 1u * MOD3_RPAD + 0u;      /* KIT 2's kick: the same record whole in the flash */
+    {   /* played: the head from RAM, the rest through a ring the main loop tops up */
+        int f = pad_file(0, 0), rc;
         uint32_t len = f >= 0 ? fs[f].size : 0u;
-        ((drk_pad_t *)(void *)file_copy)->flags = 0;
         rc = rec_h_begin(R, len);
         if (!rc) rc = rec_h_write(file_copy, len);
         if (!rc) rc = rec_h_commit(R);
-        check("(the same record, unmarked, whole in KIT 2's flash)", !rc && rec_tab[R].n > 2u);
+        check("(the same record whole in KIT 2's flash)", !rc && rec_tab[R].n > 2u);
         kit_on(1);
         trk_note_on(&trk[0], 60, 110);
         run(ref, NB, 0);
-        kit_on(0);
-        rec_rings->under = 0;
-        uint32_t reads0 = fs_reads;
-        trk_note_on(&trk[0], 60, 110);
-        check("the hit claims a ring at once", rings_held() == 1u);
-        run(got, NB, FS / 10u / CTL);            /* (the main loop: a pass every ~100 ms, an LCD frame's) */
-        printf("CARD RING:   %u card reads, %u KB streamed, %u opens, under %u\n", fs_reads - reads0, rcd.kb / 1024u,
-               rcd.opens, rec_rings->under);
-        check("a card hit, the main loop passing every 100 ms: bit for bit the record played whole from the flash",
-              !memcmp(ref, got, sizeof ref) && last_loud(ref, FS * 7u, 1000) > FS * 5u);
-        check("... no underrun; its ring let go when it ended", rec_rings->under == 0u && rings_held() == 0u);
-        rec_delete_pad(R);
+        for (uint32_t gap = 1; gap <= 3; gap++) {
+            uint32_t every = gap == 1 ? 1u : gap == 2 ? FS / 100u / CTL : FS * 20u / 1000u / CTL;
+            kit_on(8);
+            rec_rings->under = 0;
+            rcd.gap_max = 0;
+            uint32_t reads0 = fs_reads, kb0 = rcd.kb;
+            trk_note_on(&trk[0], 60, 110);
+            check(gap == 1 ? "the hit claims a ring at once" : "(claimed)", rings_held() == 1u);
+            run(got, NB, every);
+            printf("CARD RING:   main loop every %u blocks: %u card reads, %u KB streamed, gap %u us, under %u\n", every,
+                   fs_reads - reads0, (rcd.kb - kb0) / 1024u, rcd.gap_max, rec_rings->under);
+            check(gap == 1 ? "a card hit, served every block: bit for bit the record played whole from the flash" :
+                  gap == 2 ? "... served every 10 ms: the same" : "... served every 20 ms (the head is longer): the same",
+                  !memcmp(ref, got, sizeof ref) && last_loud(ref, FS * 7u, 1000) > FS * 5u);
+            check("... no underrun; its ring let go when it ended", rec_rings->under == 0u && rings_held() == 0u);
+        }
     }
 
-    {   /* behind: the main loop stops after its first pass, the card taken out, no ring free */
+    {   /* behind: service later than the head, the card taken out, no ring free */
         static int32_t y[FS * 8u];
-        kit_on(0);
+        kit_on(8);
         rec_rings->under = 0;
         trk_note_on(&trk[0], 60, 110);
-        run(y, FS / 10u / CTL, 1u);              /* (a pass a block for 100 ms: the ring full, then no more) */
-        run(y + FS / 10u / CTL * CTL, NB - FS / 10u / CTL, 0);
+        run(y, NB, 0);                           /* (no service at all: the head alone) */
         uint32_t end = last_loud(y, FS * 7u, 64);
-        printf("CARD RING:   the main loop gone after 100 ms: sound to %.3f s, under %u, fades %d, held %u\n", end / (double)FS,
-               rec_rings->under, fades(y, ref, end), rings_held());
-        check("a main loop that falls behind: the hit fades out early, no step, an underrun counted",
-              rec_rings->under >= 1u && end < FS * 2u && end > FS / 4u && fades(y, ref, end) && rings_held() == 0u);
-        kit_on(0);
+        printf("CARD RING:   never served: sound to %.1f ms, under %u, fades %d\n", end * 1000.0 / FS, rec_rings->under, fades(y, ref, end));
+        check("never served: the head alone, then a fade (no step), an underrun counted", rec_rings->under >= 1u &&
+              end < FS / 20u && end > FS / 50u && fades(y, ref, end));
+        rcd_poll(now_ms);
+        rcd_poll(now_ms + MOD3_RING_IDLE_MS + 1u);
+        check("... its claim let go as it faded", rings_held() == 0u);
+        kit_on(8);
         rec_rings->under = 0;
         trk_note_on(&trk[0], 60, 110);
         run(y, FS / 2u / CTL, 4u);
@@ -336,56 +408,138 @@ int main(void)
         run(y + FS / 2u / CTL * CTL, NB - FS / 2u / CTL, 4u);
         end = last_loud(y, FS * 7u, 64);
         check("the card taken out mid-hit: it fades, no step, an underrun counted", rec_rings->under >= 1u &&
-              end < FS * 2u && fades(y, ref, end) && rings_held() == 0u);
+              end < FS * 2u && end > FS / 4u && fades(y, ref, end) && rings_held() == 0u);
         card_in = 1;
-        for (uint32_t k = 0; k < MOD3_RING_N; k++) rec_rings->r[k].req = 0x100u | (S + 1u);   /* (eight claims nobody reads) */
+        rck_mounted();
+        check("the card back: the kit's heads read again", rck_ready(0) && rec_cpad[0].head && rck[0].bytes == RCK_HEAD);
+        for (uint32_t k = 0; k < MOD3_RING_N; k++)   /* (eight claims nobody reads) */
+            rec_rings->r[k].req = 0x100u | (MOD3_NSMP + 1u);
         rcd_poll(now_ms);
-        kit_on(0);
+        kit_on(8);
         rec_rings->under = 0;
         trk_note_on(&trk[0], 60, 110);
         run(y, NB, 0);
         end = last_loud(y, FS * 7u, 64);
-        printf("CARD RING:   no ring free: sound to %.3f s, under %u, fades %d\n", end / (double)FS, rec_rings->under, fades(y, ref, end));
-        check("no ring free: the head alone, then a fade, an underrun counted", rec_rings->under >= 1u && end < FS / 2u &&
-              end > FS / 4u && fades(y, ref, end));
-        rcd_poll(now_ms);
+        check("no ring free: the head alone, then a fade, an underrun counted", rec_rings->under >= 1u && end < FS / 20u &&
+              fades(y, ref, end));
         rcd_poll(now_ms + MOD3_RING_IDLE_MS + 1u);
-        check("claims nobody reads are taken back after MOD3_RING_IDLE_MS", rings_held() == 0u && rcd.reclaims >= MOD3_RING_N);
+        rcd_poll(now_ms + 2u * MOD3_RING_IDLE_MS + 2u);
+        check("... claims nobody reads taken back after MOD3_RING_IDLE_MS", rings_held() == 0u && rcd.reclaims >= MOD3_RING_N);
     }
+    rec_delete_pad(R);
 
-    {   /* a new take over a card pad, Clear pad, a short take, a failing card, no card */
-        int f0 = card_file(S);
-        char old[40];
-        snprintf(old, sizeof old, "%s", f0 >= 0 ? fs[f0].name : "");
-        uint32_t n = steady(src, FS * 3u, 0.7f);
-        uint32_t r = take(0, 0, src, n, &room);
-        int f1 = card_file(S);
-        check("a new take over a card pad: a new file, the old one gone", r == MOD3_TK_KEPT && f1 >= 0 && fs_find(old) < 0 &&
-              fs_find(RCD_TMP) < 0);
-        snprintf(old, sizeof old, "%s", f1 >= 0 ? fs[f1].name : "");
-        check("Clear pad: the record and its card file gone", !rec_delete_pad(S) && !rec_tab[S].n && fs_find(old) < 0);
-        n = steady(src, FS / 8u, 0.7f);
-        uint32_t files = fs_files();
-        r = take(0, 2, src, n, &room);
-        const drk_pad_t *H = pad_head(2u);
-        check("a card take as short as a head: a whole flash record, unmarked, no card file", r == MOD3_TK_KEPT && H &&
-              !(H->flags & DRK_F_CARD) && fs_files() == files && !rec_card_key(2u));
-        rec_delete_pad(2u);
+    {   /* a new take over the pad, Clear pad, a failing card, a short take */
+        uint32_t n = steady(src, FS * 3u, 0.7f), files = fs_files();
+        kit_on(8);
+        uint32_t r = take(8, 0, src, n, &room);
+        int f = pad_file(0, 0);
+        check("a new take over a card pad: its file replaced, the heads read again", r == MOD3_TK_KEPT && f >= 0 &&
+              fs_files() == files && ((const drk_pad_t *)(const void *)fs[f].d)->n < FS * 4u &&
+              !memcmp(rec_cpad[0].head, fs[f].d, RCK_HEAD));
+        check("Clear pad: the file gone, the head too", !rec_delete_pad(MOD3_NSMP + 0u) && pad_file(0, 0) < 0 &&
+              !rec_cpad[0].head && fs_files() == files - 1u);
         n = steady(src, FS * 4u, 0.7f);
         fs_fail_writes = 3;
-        r = take(0, 3, src, n, &room);
+        r = take(8, 3, src, n, &room);
         fs_fail_writes = -1;
-        check("the card failing mid-take: nothing kept, no file left", r == MOD3_TK_FLASH && !rec_tab[3].n && !rec_pad_stored(3u) &&
-              fs_files() == files);
-        card_in = 0;
+        check("the card failing mid-take: nothing kept, no file left", r != MOD3_TK_KEPT && pad_file(0, 3) < 0 &&
+              !rec_cpad[3].head && fs_files() == files - 1u);
+        n = steady(src, FS / 50u, 0.7f);
+        r = take(8, 2, src, n, &room);
+        f = pad_file(0, 2);
+        printf("CARD RING:   a 20 ms take: %u, file %u B, head n %u\n", r, f >= 0 ? fs[f].size : 0u, rec_cpad[2].n);
+        check("a take shorter than a head: whole in the file and in RAM", r == MOD3_TK_KEPT && f >= 0 && fs[f].size < RCK_HEAD &&
+              rec_cpad[2].n == fs[f].size / 8u);
         n = steady(src, FS * 2u, 0.7f);
-        r = take(0, 4, src, n, &room);
-        H = pad_head(4u);
-        check("no card: a flash take as before (its stage's room, 30 dB, a kick at 22.05 kHz)", r == MOD3_TK_KEPT && H &&
-              !(H->flags & DRK_F_CARD) && room <= (int)sizeof stage && fs_files() == files);
-        r = take(0, 0, src, n, &room);
-        H = pad_head(0u);
-        check("... the kick pad too", r == MOD3_TK_KEPT && H && H->inc == 16384u);
+        r = take(8, 0, src, n, &room);
+        check("(the kick again)", r == MOD3_TK_KEPT && pad_file(0, 0) >= 0);
+    }
+
+    {   /* four slots: LRU, never a kit another track plays */
+        int32_t s[5];
+        for (uint32_t i = 2; i <= 5; i++) {
+            char p[64];
+            snprintf(p, sizeof p, "MELODEE/KITS/KIT 00%u", i);
+            f_mkdir(p);
+            snprintf(p, sizeof p, "MELODEE/KITS/KIT 00%u/PAD01.MPD", i);
+            fs_put(p, file_copy, 4096u);
+        }
+        card.gen++;
+        kit_on(0);
+        check("five kits on the card", rck_n() == 5u);
+        for (uint32_t i = 0; i < 4; i++) s[i] = rck_bind(rck_listed(i), 0, &trk[0]);
+        check("KIT 001..004 in slots 0..3 (KIT 001 already bound)", s[0] == 0 && s[1] == 1 && s[2] == 2 && s[3] == 3 &&
+              rck_ready(1) && rck[1].bytes == RCK_HEAD);
+        trk[1].p[P_E0] = (int16_t)kitv(8);       /* track 2 plays KIT 001 (slot 0, picked longest ago) */
+        s[4] = rck_bind("KIT 005", 0, &trk[0]);
+        check("a fifth kit: the slot picked longest ago that no other track plays (KIT 002's)", s[4] == 1 &&
+              !strcmp(rck_name(1), "KIT 005") && !strcmp(rck_name(0), "KIT 001"));
+        trk[0].p[P_E0] = (int16_t)kitv(8 + 2);
+        trk[2].p[P_E0] = (int16_t)kitv(8 + 1);
+        trk[3].p[P_E0] = (int16_t)kitv(8 + 3);
+        int32_t a = rck_bind("KIT 002", 0, &trk[0]);
+        check("every slot played: the track's own slot is the one it may give up", a == 2 && !strcmp(rck_name(2), "KIT 002"));
+        trk[0].p[P_E0] = (int16_t)kitv(8 + 2);
+        said[0][0] = 0;
+        a = rck_bind("KIT 003", 0, 0);
+        check("every slot played by a track: refused (4 CARD KITS IN USE), nothing let go", a < 0 &&
+              !strcmp(said[0], "4 CARD KITS IN USE") && !strcmp(rck_name(2), "KIT 002") && rck_ready(0) && rck_ready(3));
+        uint32_t heads = 0;
+        for (uint32_t c = 0; c < MOD3_NCKIT; c++) heads += rck[c].bytes;
+        printf("CARD RING:   four card kits bound: %u B of heads in RAM\n", heads);
+    }
+
+    {   /* a kit not on the card: silent, named; found when a card that has it comes in */
+        static int32_t y[FS];
+        kit_on(0);
+        said[0][0] = 0;
+        int32_t c = rck_bind("GONE", 0, &trk[0]);
+        check("a kit not on the card: a slot, its name kept, CARD KIT MISSING", c >= 0 && !strcmp(rck_name((uint32_t)c), "GONE") &&
+              !rck_ready((uint32_t)c) && !strcmp(said[0], "CARD KIT MISSING") && !strcmp(said[1], "GONE"));
+        trk[0].p[P_E0] = (int16_t)kitv(8 + (uint32_t)c);
+        trk_note_on(&trk[0], 60, 110);
+        run(y, FS / CTL, 1u);
+        check("... its pads silent, no ring claimed", last_loud(y, FS, 0) == 0 && rings_held() == 0u);
+        f_mkdir("MELODEE/KITS/GONE");
+        fs_put("MELODEE/KITS/GONE/PAD01.MPD", file_copy, 65536u);
+        card.gen++;
+        rck_mounted();
+        kit_on(8 + (uint32_t)c);
+        trk_note_on(&trk[0], 60, 110);
+        run(y, FS / CTL, 1u);
+        check("a card that has it comes in: its heads read, it plays", rck_ready((uint32_t)c) && last_loud(y, FS, 1000) > 0);
+    }
+
+    {   /* a project names its card kits */
+        static uint8_t b1[16], b2[16];
+        kit_on(0);
+        memcpy(b1, "CKN1KIT 004", 11); memcpy(b2, "CKN1NOWHERE", 11);
+        for (uint32_t k = 0; k < PROJ_TRK; k++) bank_blob[k] = 0;
+        bank_blob[1] = b1; bank_blob_len[1] = 11;
+        bank_blob[2] = b2; bank_blob_len[2] = 11;
+        const char *miss = rck_project();
+        int32_t c1 = rck_of(&trk[1]), c2 = rck_of(&trk[2]);
+        check("a project: each part's card kit bound, its KIT that slot; the missing one named", c1 >= 0 && c2 >= 0 &&
+              !strcmp(rck_name((uint32_t)c1), "KIT 004") && !strcmp(rck_name((uint32_t)c2), "NOWHERE") && miss &&
+              !strcmp(miss, "NOWHERE") && rck_ready((uint32_t)c1) && rck_of(&trk[0]) < 0);
+        for (uint32_t k = 0; k < PROJ_TRK; k++) bank_blob[k] = 0;
+    }
+
+    {   /* the KIT knob: KIT 1..8, then the card's kits by name */
+        const param_desc_t *d = &ENG_SAMPLER.edit[0];
+        kit_on(7);
+        int32_t v = pads_kit_turn(&trk[0], d, kitv(7), kitv(8));
+        check("KIT 8, one more: the card's first kit (KIT 001), in a slot", v >= kitv(8) &&
+              !strcmp(rck_name((uint32_t)(v - kitv(8))), "KIT 001"));
+        trk[0].p[P_E0] = (int16_t)v;
+        int32_t w = pads_kit_turn(&trk[0], d, v, v + 1);
+        check("... one more: KIT 002", w >= kitv(8) && !strcmp(rck_name((uint32_t)(w - kitv(8))), "KIT 002"));
+        trk[0].p[P_E0] = (int16_t)w;
+        int32_t x = pads_kit_turn(&trk[0], d, w, w - 2);
+        check("... two back: KIT 8", x == kitv(7));
+        card_in = 0;
+        x = pads_kit_turn(&trk[0], d, kitv(7), kitv(8));
+        check("no card: KIT 8 is the last", x == kitv(7));
         card_in = 1;
     }
     if (fails) { printf("CARD RING: %d FAILED\n", fails); return 1; }

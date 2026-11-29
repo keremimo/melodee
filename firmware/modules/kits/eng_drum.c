@@ -104,6 +104,7 @@ static void drum_block(track_t *t)
 static const char *const N_DRUM_KIT[] = {"808", "808", "808", "808", "808", "909", "SID", "CR78", "FM"
 #if MELODEE_USER_KITS                          /* (the card shows a user kit's own name: drk_user_name) */
     , "KIT 1", "KIT 2", "KIT 3", "KIT 4", "KIT 5", "KIT 6", "KIT 7", "KIT 8"
+    , "CARD 1", "CARD 2", "CARD 3", "CARD 4"      /* (card kits: the host shows the card kit's own name) */
 #endif
 };
 static const char *const N_DRUM_KICK[] = {"PUNCH", "ROUND"};

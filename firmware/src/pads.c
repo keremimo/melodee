@@ -141,8 +141,13 @@ static int32_t pads_rec_value(const param_desc_t *d, int32_t v)
     for (uint32_t i = 0; i < pads_nc; i++) {
         const pads_c_t *c = &pads_c[i];
         const engine_t *g = ENGINES[c->eng];
-        if (c->nrec && c->sel >= P_E0 && c->sel < P_E0 + 8u && d->names && d->names == g->edit[c->sel - P_E0].names)
+        if (c->nrec && c->sel >= P_E0 && c->sel < P_E0 + 8u && d->names && d->names == g->edit[c->sel - P_E0].names) {
+#if MELODEE_CARD_RINGS                                 /* (a card kit's value: its slot past the records', named too) */
+            if (v >= c->rec0 + (int32_t)MOD3_NREC && v < c->rec0 + (int32_t)(MOD3_NREC + MOD3_NCKIT) && (c->flags & MOD3_PD_RECORD))
+                return v - c->rec0;
+#endif
             return v >= c->rec0 && v < c->rec0 + (int32_t)c->nrec ? v - c->rec0 : -1;
+        }
     }
     return -1;
 }
@@ -155,6 +160,35 @@ static int pads_rec_names(const param_desc_t *d)  /* d names its synth's records
             return c->rec0;
     }
     return -1;
+}
+
+/* KIT (d names its synth's records) turned from `from` toward v (the knob's, accelerated) for track t: the records'
+ * values, then (mod_abi3.h host 7, a card in) the card's kits by name, each bound into a card kit slot as the knob
+ * reaches it (rec_card.c rck_bind: the slot's value); no card: the records' values only (a missing card kit's value
+ * steps down to them) */
+static int32_t pads_kit_turn(const track_t *t, const param_desc_t *d, int32_t from, int32_t v)
+{
+    int32_t r0 = pads_rec_names(d), top = r0 + (int32_t)MOD3_NREC - 1;
+    if (r0 < 0 || v == from)
+        return v;
+#if MELODEE_CARD_RINGS
+    if (card_ready()) {
+        int32_t n = (int32_t)rck_n(), pos = from, c = from - r0 - (int32_t)MOD3_NREC, cur = -1;
+        if (c >= 0 && c < (int32_t)MOD3_NCKIT) {
+            cur = rck_find(rck_name((uint32_t)c));
+            pos = top + 1 + (cur < 0 ? n : cur);   /* (missing: past the card's last) */
+        }
+        pos += v - from;
+        if (pos > top + n) pos = top + n;
+        if (pos <= top) return pos < d->min ? d->min : pos;
+        if (pos - top - 1 == cur) return from;
+        c = rck_bind(rck_listed((uint32_t)(pos - top - 1)), 0, t);
+        return c < 0 ? from : r0 + (int32_t)MOD3_NREC + c;
+    }
+#endif
+    (void)t;
+    if (v > top) return from > top && v > from ? from : top;
+    return v;
 }
 
 /* ---- the data records' synth (rec_store.c keeps the records; pads.h rec_tab lists the ones it checked) */
@@ -175,6 +209,14 @@ static uint32_t rec_name(uint32_t u, char *b, uint32_t cap)
     uint32_t n = 0;
     if (cap)
         b[0] = 0;
+#if MELODEE_CARD_RINGS
+    if (u >= MOD3_NREC && u < MOD3_NREC + MOD3_NCKIT && cap) {   /* a card kit: its folder's name */
+        const char *nm = rck_name(u - MOD3_NREC);
+        for (; nm[n] && n + 1u < cap; n++) b[n] = nm[n];
+        b[n] = 0;
+        return n;
+    }
+#endif
     if (u >= MOD3_NREC || !cap)
         return 0;
     for (; n < sizeof rec_nm[u] && rec_nm[u][n] && n + 1u < cap; n++)

@@ -25,27 +25,16 @@ static uint64_t rec_put_owner;                   /* the record being written: it
 static uint32_t rec_name_obj(uint32_t u) { return ST_RFILE0 + u; }
 static uint32_t rec_pad_obj(uint32_t s) { return ST_SFILE0 + s; }
 #if MELODEE_CARD_RINGS
-/* A take on the memory card (rec_card.c sets these: MELODEE_CARD_RINGS): the record's whole bytes in a file of their
- * own, its head (its first MOD3_CARD_HEAD bytes) in the flash as the pad's record, the file named after that record's
- * CRC (the host's own key: the synth's bytes stay the synth's). While the take comes in, the head stays in the stage
- * (any order, as a flash take's bytes) and the bytes past it go to the card in order, through REC_CW bytes of the
- * stage after the head */
-#define REC_CW 8192u
-static struct {
-    int (*open)(uint32_t *room);                 /* the take's file begun (its head's place left): 0, its room */
-    int (*put)(uint32_t off, const uint8_t *p, uint32_t n);   /* bytes past the head, in order: 0 */
-    int (*close)(const uint8_t *head, uint32_t len, uint32_t crc);   /* the rest out, the head in, named: 0 */
-    void (*drop)(void);                          /* the take's file gone */
-    void (*gone)(uint32_t crc);                  /* a card record's file deleted (its record gone) */
-} rec_card;
-/* pad record s's card file's key (its record's CRC), 0: not a card record's (a record of the head's length) */
-static uint32_t rec_card_key(uint32_t s)
-{
-    st_hdr_t h;
-    return s < ST_NSMP && st_current(rec_pad_obj(s), &h) >= 0 && h.len == MOD3_CARD_HEAD ? h.crc : 0u;
-}
+/* a card kit's pad (slot MOD3_NSMP + kit * MOD3_RPAD + pad, mod_abi3.h host 7): its take a whole record on the card,
+ * none of it in the flash (rec_card.c) */
+static int rcd_take_begin(uint32_t s, uint8_t *stage, uint32_t n);
+static int rcd_take_write(uint32_t off, const void *src, uint32_t n);
+static int rcd_take_end(uint32_t s, uint32_t len);
+static void rcd_take_abort(void);
+static int rcd_pad_delete(uint32_t s);
+#define REC_CARD_SLOT(s) ((s) >= ST_NSMP && (s) < ST_NSMP + MOD3_NCKIT * MOD3_RPAD)
 #else
-#define rec_card_key(s) 0u
+#define REC_CARD_SLOT(s) 0
 #endif
 
 /* kit u's pad records' bounds (its owner's pads): their sectors at most (0: no owner), bytes at least, the kit's pads */
@@ -216,7 +205,10 @@ static int rec_hidden(uint32_t s) { return s < ST_NSMP && !rec_tab[s].n && rec_p
 /* pad record s emptied: the audio leaves it first, then every copy's header goes (storage.c) */
 static int rec_delete_pad(uint32_t s)
 {
-    uint32_t key = rec_card_key(s);
+#if MELODEE_CARD_RINGS
+    if (REC_CARD_SLOT(s))
+        return rcd_pad_delete(s);
+#endif
     if (s >= ST_NSMP)
         return -1;
     if (rec_tab[s].n) {
@@ -225,10 +217,6 @@ static int rec_delete_pad(uint32_t s)
     }
     int rc = st_project_delete(rec_pad_obj(s));
     (void)rec_scan_pad(s);
-#if MELODEE_CARD_RINGS
-    if (!rc && key && rec_card.gone)
-        rec_card.gone(key);                         /* (its card file: no card now, it stays behind) */
-#endif
     return rc;
 }
 /* kit u emptied: its pads, then its name */
@@ -321,10 +309,8 @@ static st_stream_t rec_w;
 static uint8_t rec_take_on, *rec_stage;
 static uint32_t rec_take_slot, rec_stage_n;
 #if MELODEE_CARD_RINGS
-static uint8_t rec_take_card;                    /* the take goes to the card */
+static uint8_t rec_take_card;                    /* the take is a card kit's pad's */
 static int rec_take_tocard(void) { return rec_take_on && rec_take_card; }
-#else
-#define rec_take_card 0
 #endif
 static void rec_take_stage(uint8_t *p, uint32_t n) { rec_stage = p; rec_stage_n = n; }
 /* its room in bytes: the stage's, the free store's (-n none, -5 no room) */
@@ -335,6 +321,11 @@ static int rec_take_begin(uint32_t s)
     rec_take_on = 0;
 #if MELODEE_CARD_RINGS
     rec_take_card = 0;
+    if (REC_CARD_SLOT(s)) {
+        int r = rec_stage ? rcd_take_begin(s, rec_stage, rec_stage_n) : -1;
+        if (r > 0) { rec_take_on = rec_take_card = 1; rec_take_slot = s; }
+        return r;
+    }
 #endif
     if (s >= ST_NSMP || !rec_stage)
         return -1;
@@ -346,11 +337,6 @@ static int rec_take_begin(uint32_t s)
     if (room > rec_stage_n) room = rec_stage_n;
     if (room < rmin + 256u)
         return -5;
-#if MELODEE_CARD_RINGS
-    if (max >= 2u && st_stream_free(&rec_w) >= MOD3_CARD_HEAD && rec_stage_n >= MOD3_CARD_HEAD + REC_CW &&
-        rec_card.open && !rec_card.open(&room)) /* (the card's room: the head's flash is free) */
-        rec_take_card = 1;
-#endif
     rec_take_on = 1;
     rec_take_slot = s;
     return (int)room;
@@ -360,11 +346,8 @@ static int rec_take_write(uint32_t off, const void *src, uint32_t n)
     if (!rec_take_on)
         return -1;
 #if MELODEE_CARD_RINGS
-    if (rec_take_card) {                            /* the head kept, the rest to the card */
-        uint32_t h = off < MOD3_CARD_HEAD ? (MOD3_CARD_HEAD - off < n ? MOD3_CARD_HEAD - off : n) : 0u;
-        memcpy(rec_stage + off, src, h);
-        return n > h && rec_card.put(off + h, (const uint8_t *)src + h, n - h) ? -1 : 0;
-    }
+    if (rec_take_card)
+        return rcd_take_write(off, src, n);
 #endif
     if (off > rec_stage_n || n > rec_stage_n - off)
         return -5;
@@ -374,57 +357,34 @@ static int rec_take_write(uint32_t off, const void *src, uint32_t n)
 static void rec_take_abort(void)
 {
 #if MELODEE_CARD_RINGS
-    if (rec_take_on && rec_take_card && rec_card.drop)
-        rec_card.drop();
-#endif
-    rec_take_on = 0;
-#if MELODEE_CARD_RINGS
+    if (rec_take_on && rec_take_card)
+        rcd_take_abort();
     rec_take_card = 0;
 #endif
+    rec_take_on = 0;
     if (st_stream_open == rec_w.generation) st_stream_open = 0;
 }
 /* the take's len bytes into the store (its sectors erased as they are taken), its module's check, published */
 static int rec_take_end(uint32_t s, uint32_t len)
 {
     int rc = 0;
-    uint32_t key = 0, old = 0;
-    if (!rec_take_on || s != rec_take_slot || (len > rec_stage_n && !rec_take_card))
+#if MELODEE_CARD_RINGS
+    if (rec_take_on && rec_take_card) {
+        rec_take_on = rec_take_card = 0;
+        return s == rec_take_slot ? rcd_take_end(s, len) : (rcd_take_abort(), -1);
+    }
+#endif
+    if (!rec_take_on || s != rec_take_slot || len > rec_stage_n)
         return -1;
     rec_take_on = 0;
-#if MELODEE_CARD_RINGS
-    if (rec_take_card) {                            /* a card take: its file, then its head as the pad's record */
-        rec_take_card = 0;
-        if (len <= MOD3_CARD_HEAD) {
-            rec_card.drop();                        /* (as short as a head: a whole record in the flash) */
-        } else {
-            key = ~st_crc32_update(0xFFFFFFFFu, rec_stage, MOD3_CARD_HEAD);
-            if (rec_card.close(rec_stage, len, key))
-                return -1;
-            len = MOD3_CARD_HEAD;
-        }
-    }
-    old = rec_card_key(s);
-#endif
     for (uint32_t off = 0; !rc && off < len; off += 256u) {
         rc = st_stream_write_at(&rec_w, off, rec_stage + off, len - off < 256u ? len - off : 256u);
         if (!(off & 0x3FFFu)) ST_IDLE();
     }
-    if (rc || (rc = st_stream_end(&rec_w, len)) != 0) {
-#if MELODEE_CARD_RINGS
-        if (key) rec_card.gone(key);
-#endif
+    if (rc || (rc = st_stream_end(&rec_w, len)) != 0)
         return rc == -5 || rc == -1 ? -5 : rc;
-    }
     st_stream_seal(&rec_w, st_crc32_update(0xFFFFFFFFu, rec_stage, len));
-    rc = rec_put_commit(&rec_w, s);
-#if MELODEE_CARD_RINGS
-    if (rc && key)
-        rec_card.gone(key);                         /* (its head never published: the file goes too) */
-    else if (!rc && old && old != key && rec_card.gone)
-        rec_card.gone(old);                         /* (the pad's take before: its file) */
-#endif
-    (void)key; (void)old;
-    return rc;
+    return rec_put_commit(&rec_w, s);
 }
 
 /* ---- a kit as one blob (the editor's backup objects 92..99, a .mel file): REC_BOX_HEAD bytes (SAMPLER's drk_box_t:

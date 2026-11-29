@@ -27,6 +27,15 @@ static void lcd_spin(uint32_t n)
 #if MELODEE_SD
 static void sd_wake(uint32_t lcd_baud);
 #define LCD_SD_PARK() fm1_sd_park() /* D/C high between transfers: the selected card's DO idles high (fm1_sd_hw.h) */
+/* A card kit's pads stream from the card while the screen draws (rec_card.c): a transfer longer than LCD_BAND bytes
+ * goes out in bands of whole rows, each its own window, and between two bands (the bus the card's for a moment) the
+ * card's rings are served (lcd_svc), so a hit's ring waits a band (~2.7 ms at 12 MHz), never a whole frame. Only while
+ * the main loop draws with a card kit bound (lcd_svc_on: ui_draw, rck_live), never inside a card session or from the
+ * crash screen; with none the screen goes out as it always did. lcd_svc waits for the
+ * bus (lcd_sync) only when a ring wants the card: otherwise a blit still leaves its transfer running */
+#define LCD_BAND 4096u
+static uint8_t lcd_svc_on;
+static void lcd_svc(void);
 #else
 #define LCD_SD_PARK() ((void)0)
 #endif
@@ -90,6 +99,21 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
     k = 240u / w * w;                       /* whole rows per transfer (narrow fills: one DMA) */
     for (i = 0; i < k; i++)
         lcd_fillbuf[i] = (uint16_t)sw;
+#if MELODEE_SD
+    if (lcd_svc_on && w * h * 2u > LCD_BAND) {   /* (bands of whole rows: lcd_blit) */
+        uint32_t r = LCD_BAND / 2u / w, y1 = y + h;
+        for (; y < y1; y += r) {
+            if (r > y1 - y) r = y1 - y;
+            lcd_window(x, y, x + w - 1u, y + r - 1u);
+            for (n = w * r; n; n -= k) {
+                if (k > n) k = n;
+                lcd_data(lcd_fillbuf, k * 2u);
+            }
+            if (y + r < y1) lcd_svc();
+        }
+        return;
+    }
+#endif
     lcd_window(x, y, x + w - 1u, y + h - 1u);
     for (n = w * h; n; n -= k) {
         if (k > n)
@@ -102,6 +126,20 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 {
     if (!w || !h)
         return;
+#if MELODEE_SD
+    if (lcd_svc_on) lcd_svc();               /* (nothing waiting: no wait for the bus either) */
+    if (lcd_svc_on && w * h * 2u > LCD_BAND) {   /* bands of whole rows, the rings served between them */
+        uint32_t r = LCD_BAND / 2u / w;
+        if (!r) r = 1;
+        for (uint32_t i = 0; i < h; i += r) {
+            if (r > h - i) r = h - i;
+            lcd_window(x, y + i, x + w - 1u, y + i + r - 1u);
+            lcd_data(px + i * w, w * r * 2u);
+            if (i + r < h) lcd_svc();
+        }
+        return;
+    }
+#endif
     lcd_window(x, y, x + w - 1u, y + h - 1u);
     lcd_data(px, w * h * 2u);
 }

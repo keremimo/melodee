@@ -191,7 +191,7 @@ int main(int argc, char **argv)
     memset(nor, 0xFF, sizeof nor);
     rec_scan();                                  /* (the records' boot scan: the host's record calls SAMPLER writes through) */
     rec_take_stage(stage, sizeof stage);         /* (Record kit's: the RAM a take is encoded into) */
-    check("KIT 1..8 are 9..16, straight after FM; sixteen pads a kit", DK_USER0 == DK_FM + 1 && DK_KIT_MAX == 16 &&
+    check("KIT 1..8 are 9..16, straight after FM, the card kits 17..20; sixteen pads a kit", DK_USER0 == DK_FM + 1 && DK_KIT_MAX == 20 &&
           ENG_SAMPLER.edit[0].max == DK_KIT_MAX && !strcmp(N_DRUM_KIT[DK_USER0], "KIT 1") && DRK_NPAD == 16u &&
           MOD3_RPAD == 16u);
 
