@@ -6,8 +6,9 @@
  * general compaction, or searches proportional to voices/samples. Explicit
  * history resizes may relocate that one handle while the owner is guarded.
  * Linker-derived SRAM tails are separate banks: an allocation never spans a
- * code/data/retained-state boundary. Small banks first preserve the large
- * contiguous POOL bank for engine state and note history. */
+ * code/data/retained-state boundary. Synth code packs up from the bottom of
+ * the code banks, data fills the cache bank and then main from the top down
+ * (resource_allocate_impl), so neither fragments the other's room. */
 enum { RES_ENGINE0, RES_NOTE_HISTORY = RES_ENGINE0 + NPART, RES_FX0,
        RES_RECORD_UNDO = RES_FX0 + FX_STATE_COUNT,
        RES_STEP_UNDO, RES_LOAD_UNDO, RES_SONG_UNDO, RES_SONG_SOUNDS, RES_SONG_BASE, RES_SONG_PREVIEW,
@@ -91,48 +92,72 @@ static uint32_t resource_used(void)
     return n;
 }
 static void resource_release(uint32_t id) { resource[id].size = 0; }
+/* The gap [at, end) of a bank that begins at its start (j == RES_COUNT) or
+ * at block j's end; 0 when there is none. Block `id` itself does not count
+ * (a preserving resize may overlap its own bytes). */
+static uint32_t resource_gap(uint32_t bank, uint32_t j, uint32_t id, uintptr_t *from)
+{
+    uintptr_t lo = (uintptr_t)resource_banks[bank].start, hi = (uintptr_t)resource_banks[bank].end;
+    uintptr_t at = j == RES_COUNT ? lo : (uintptr_t)resource[j].ptr + resource[j].size, end = hi;
+    if (j < RES_COUNT && (j == id || !resource[j].size || at <= lo || at > hi)) return 0;
+    for (uint32_t k = 0; k < RES_COUNT && end > at; k++) {
+        if (k == id || !resource[k].size) continue;
+        uintptr_t b = (uintptr_t)resource[k].ptr;
+        if (b + resource[k].size <= at || b >= end) continue;
+        end = b > at ? b : at;                         /* (a block over the start: no gap there) */
+    }
+    *from = at;
+    return end > at ? (uint32_t)(end - at) : 0u;
+}
+#if MELODEE_MODULES
+#define RESOURCE_IS_CODE(id) ((id) >= RES_MODULE0 && (id) <= RES_MODULE_END)
+#else
+#define RESOURCE_IS_CODE(id) 0
+#endif
+/* Two-ended placement, so code and data never fragment each other:
+ *  - synth code: the tightest gap of the code banks (data 0, low 2, main 4),
+ *    at its low end, so modules pack up from the bottom of main;
+ *  - everything else: the cache bank first (code can never use it), then the
+ *    retained and data words, then main from the top down, and the code-capable
+ *    low bank last. A block goes to its bank's tightest gap, or in main to the
+ *    highest gap's top. */
+static const uint8_t resource_data_order[] = { RESOURCE_CACHE_BANK, 1, 0, 4, 2 };
 static __attribute__((noinline)) void *resource_allocate_impl(uint32_t id, uint32_t bytes, int preserve, uint32_t skip)
 {
     if (bytes > RESOURCE_CAPACITY) { resource_failures++; return 0; }
     uint32_t size = (bytes + 3u) & ~3u;
     if (!size) { resource_release(id); return 0; }
-    for (uint32_t bank = 0; bank < RESOURCE_BANKS; bank++) {
+    int code = RESOURCE_IS_CODE(id);
+    uintptr_t pick = 0; uint32_t pick_gap = 0; int found = 0;
+    for (uint32_t n = 0; n < RESOURCE_BANKS && !(found && !code); n++) {
+        uint32_t bank = code ? n : resource_data_order[n];
         if ((bank == RESOURCE_CACHE_BANK && !RESOURCE_CACHE_AVAILABLE) || (skip >> bank & 1u)) continue;
-        uintptr_t at = (uintptr_t)resource_banks[bank].start;
-        uintptr_t limit = (uintptr_t)resource_banks[bank].end;
-        /* Each collision advances past a live block; at most RES_COUNT passes.
-         * Integer addresses permit distinct host arrays and disjoint SRAM banks. */
-        for (uint32_t pass = 0; pass <= RES_COUNT; pass++) {
-            if (at > limit || size > limit - at) break;
-            uintptr_t next = at;
-            for (uint32_t k = 0; k < RES_COUNT; k++) {
-                if (k == id || !resource[k].size) continue;
-                uintptr_t begin = (uintptr_t)resource[k].ptr;
-                uintptr_t end = begin + resource[k].size;
-                if (at < end && at + size > begin && end > next) next = end;
+        int top = !code && bank == 4u;
+        for (uint32_t j = 0; j <= RES_COUNT; j++) {
+            uintptr_t at; uint32_t gap = resource_gap(bank, j, id, &at);
+            if (gap < size) continue;
+            uintptr_t p = top ? at + gap - size : at;
+            if (!found || (top ? p > pick : gap < pick_gap || (gap == pick_gap && p < pick))) {
+                pick = p; pick_gap = gap; found = 1;
             }
-            if (next == at) {
-                void *p = (void *)at;
-                uint32_t keep=preserve?resource[id].size:0u;
-                if(keep>size)keep=size;
-                /* Arena blocks are word aligned. Volatile keeps the
-                 * freestanding compiler from replacing overlap-safe loops
-                 * with a libc memmove that the firmware does not provide. */
-                volatile uint32_t *to=p;
-                const volatile uint32_t *from=resource[id].ptr;
-                if((uintptr_t)p<(uintptr_t)from){for(uint32_t j=0;j<keep/4u;j++)to[j]=from[j];}
-                else if((uintptr_t)p>(uintptr_t)from){for(uint32_t j=keep/4u;j--;)to[j]=from[j];}
-                memset((uint8_t *)p+keep,0,size-keep);
-                resource[id].ptr = p; resource[id].size = size;
-                uint32_t used = resource_used();
-                if (used > resource_peak) resource_peak = used;
-                return p;
-            }
-            at = next;
         }
     }
-    resource_failures++;
-    return 0;                          /* leave an existing allocation intact */
+    if (!found) { resource_failures++; return 0; }    /* leave an existing allocation intact */
+    void *p = (void *)pick;
+    uint32_t keep=preserve?resource[id].size:0u;
+    if(keep>size)keep=size;
+    /* Arena blocks are word aligned. Volatile keeps the
+     * freestanding compiler from replacing overlap-safe loops
+     * with a libc memmove that the firmware does not provide. */
+    volatile uint32_t *to=p;
+    const volatile uint32_t *from=resource[id].ptr;
+    if((uintptr_t)p<(uintptr_t)from){for(uint32_t j=0;j<keep/4u;j++)to[j]=from[j];}
+    else if((uintptr_t)p>(uintptr_t)from){for(uint32_t j=keep/4u;j--;)to[j]=from[j];}
+    memset((uint8_t *)p+keep,0,size-keep);
+    resource[id].ptr = p; resource[id].size = size;
+    uint32_t used = resource_used();
+    if (used > resource_peak) resource_peak = used;
+    return p;
 }
 static void *resource_allocate(uint32_t id,uint32_t bytes)
 {return resource_allocate_impl(id,bytes,0,0);}
@@ -143,16 +168,9 @@ static __attribute__((unused)) uint32_t resource_room(uint32_t skip)
     uint32_t best = 0;
     for (uint32_t bank = 0; bank < RESOURCE_BANKS; bank++) {
         if ((bank == RESOURCE_CACHE_BANK && !RESOURCE_CACHE_AVAILABLE) || (skip >> bank & 1u)) continue;
-        uintptr_t lo = (uintptr_t)resource_banks[bank].start, hi = (uintptr_t)resource_banks[bank].end;
-        for (uint32_t j = 0; j <= RES_COUNT; j++) {   /* a gap begins at the bank's start or a block's end */
-            uintptr_t at = j == RES_COUNT ? lo : (uintptr_t)resource[j].ptr + resource[j].size, end = hi;
-            if (j < RES_COUNT && (!resource[j].size || at <= lo || at > hi)) continue;
-            for (uint32_t k = 0; k < RES_COUNT && end > at; k++) {
-                uintptr_t b = (uintptr_t)resource[k].ptr;
-                if (!resource[k].size || b + resource[k].size <= at || b >= end) continue;
-                end = b > at ? b : at;                 /* (a block over the start: no gap there) */
-            }
-            if (end > at && (uint32_t)(end - at) > best) best = (uint32_t)(end - at);
+        for (uint32_t j = 0; j <= RES_COUNT; j++) {
+            uintptr_t at; uint32_t gap = resource_gap(bank, j, RES_COUNT, &at);
+            if (gap > best) best = gap;
         }
     }
     return best;
