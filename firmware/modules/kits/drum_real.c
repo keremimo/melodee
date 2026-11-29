@@ -61,6 +61,8 @@ typedef struct {
      * the hit: the sheet's edits never move under a sounding hit), the seam's ease (Q8), the ADSR (env Q24; ea a
      * block's attack step, ed / er a block's decay / release factor Q16, es sustain Q24; est 0 A, 1 D, 2 S, 3 R) */
     uint8_t key, kx, lmode, est, seamp, inring, ring2, lhead;
+    uint8_t wait;                                /* blocks waited for a ring that holds its first slice (a card trim
+                                                  * past the head), 0 none: silent meanwhile, not an underrun */
     uint16_t first, rslot;                       /* the take's first slice; a card pad's record (its rings' slot) */
     uint32_t lat, lsl, lend, req2;               /* the loop's start, its slice, its end; ring2's claim */
     int32_t lst[8];
@@ -368,7 +370,7 @@ static void drk_start(drk_ch_t *c, const drk_part_t *K, uint32_t sound, const dr
     from = c->hn;
     c->kx = (uint8_t)drk_v3(f);
     c->lat = f->loop_at;
-    c->lmode = c->seamp = c->ring2 = c->lhead = 0;
+    c->lmode = c->seamp = c->ring2 = c->lhead = c->wait = 0;
     c->seam = 0;
     c->rslot = (uint16_t)(MOD3_NSMP + (K->kit - (uint32_t)DK_CARD0) * DRK_NPAD + sound);
     if (c->kx) {
@@ -393,9 +395,10 @@ static void drk_start(drk_ch_t *c, const drk_part_t *K, uint32_t sound, const dr
                     c->dry = 1;
             } else if (at < c->hn) {
                 c->src = (const uint32_t *)(const void *)s + 2u * at;
-            } else {                             /* (past a card pad's head: from its ring alone) */
+            } else {                             /* (past a card pad's head: from its ring alone, once it is filled) */
                 c->src = c->end;
                 from = at;
+                c->wait = 1;
             }
             c->idx = x->tstart;
         }
@@ -683,6 +686,26 @@ static int drk_low(const drk_ch_t *c, uint32_t n)
     return ahead < need && ahead < c->n - c->idx;
 }
 
+/* a channel whose first slice is still on its way (a card trim past the head): 1 silent this block. Once its ring is
+ * answered it plays (an empty answer: it runs dry and ends); none in DRK_WAIT blocks (~145 ms): it ends, counted */
+#define DRK_WAIT 200u
+static int drk_wait(drk_ch_t *c)
+{
+    mod_rings_v3 *R = drk_rings;
+    const mod_ring_v3 *r = c->ring && R ? &R->r[c->ring - 1u] : 0;
+    if (r && r->ack == c->req && (r->wr || !r->end)) {
+        c->wait = 0;
+        return 0;
+    }
+    if (!r || ++c->wait > DRK_WAIT) {
+        c->wait = 0;
+        c->on = 0;
+        if (R)
+            R->under++;
+    }
+    return 1;
+}
+
 /* the kit, one block: each channel at its level, steps easing out, then the lane kits' output stage */
 static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint32_t n, const vmod_t *m, const int16_t *p)
 {
@@ -700,7 +723,7 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
                 drk_unring(c);
             continue;
         }
-        if (c->on) {
+        if (c->on && !(c->wait && drk_wait(c))) {
             if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
                 c->fade = c->flen = DRK_CHOKE;
                 if (drk_rings)
@@ -886,7 +909,7 @@ static __attribute__((noinline)) void drk_key_render(track_t *t, voice_t *v, int
     drk_ch_t *c = &K->ch[i];
     if (!c->key || (!c->on && !c->ease))
         return;
-    if (c->on) {
+    if (c->on && !(c->wait && drk_wait(c))) {
         int held = v->gate != 0;
         if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
             c->fade = c->flen = DRK_CHOKE;

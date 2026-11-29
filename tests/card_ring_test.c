@@ -582,6 +582,36 @@ int main(void)
                 run(0, FS / 2u / CTL, every);
             }
         check("... all rings let go", rings_held() == 0u);
+        /* its trim from 1 s (past the head: its first slice from the ring alone): silent until the ring is answered,
+         * then the take from there, no underrun, no fade */
+        drum_rec_par(DK_NUSER + 0u, 4, 0, 0, 0, 0);
+        drk_pad3_t T = drk_ed.h;
+        uint32_t at = FS, sl = 0;
+        int32_t st[8];
+        int found = !kp_find(&at, T.x.tend, &sl, st);
+        T.x.tstart = at; T.x.tslice = sl;
+        for (uint32_t k = 0; k < 4u; k++) { T.x.th[k] = (int16_t)st[k]; T.x.tw[k] = st[4u + k]; }
+        kp_put(&T); kp.dirty = 1;
+        rc = drum_rec_par(0, 0, MOD3_RP_COMMIT, 0, 0, 0);
+        H = (const drk_pad_t *)(const void *)fs[pad_file(0, 4)].d;
+        check("a trim from 1 s written (its slice and predictor, the first slice past the head)", found && !rc &&
+              drk_x(H)->tstart == at && at > FS - 64u && drk_first(H) + sl > rec_cpad[4].n);
+        for (uint32_t gap = 1; gap <= 2; gap++) {
+            uint32_t every = gap == 1 ? 1u : FS / 200u / CTL, first = 0;
+            kit_on(8);
+            rec_rings->under = 0;
+            trk_note_on(&trk[0], 60, 100);
+            run(y, FS * 4u / CTL, every);
+            while (first < FS && abs(y[first]) < 64) first++;
+            uint32_t end = last_loud(y, FS * 4u, 1000);
+            printf("CARD RING:   trimmed key, served every %u blocks: silent %.1f ms, sound to %.2f s, under %u\n", every,
+                   first * 1000.0 / FS, end / (double)FS, rec_rings->under);
+            check(gap == 1 ? "the trimmed key, served every block: a moment's wait, then the take from 1 s, no underrun" :
+                             "... served every 5 ms: the same", rec_rings->under == 0u && first < FS / 50u && end > FS * 4u - FS / 10u);
+            trk_note_off(&trk[0], 60);
+            run(0, FS / 2u / CTL, every);
+        }
+        check("... its ring let go", rings_held() == 0u);
     }
     if (fails) { printf("CARD RING: %d FAILED\n", fails); return 1; }
     printf("CARD RING: all checks ok\n");
