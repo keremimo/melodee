@@ -332,9 +332,12 @@ static void rcd_lost(void)
 static int rcd_alloc(void)
 {
     uint32_t *p = 0, n;
-    UA_MEMORY_GUARD_OFF();                       /* (not the cache's RAM: SPI1's DMA does not reach it) */
-    for (n = RCD_RING_MAX; n >= RCD_RING_MIN && !p; n /= 2u)
+    UA_MEMORY_GUARD_OFF();                       /* (the cache's RAM last: SPI1's DMA does not reach it, sd.c reads
+                                                  * through sd_blk there, a block at a time) */
+    for (n = RCD_RING_MAX; n >= RCD_RING_MIN && !p; n /= 2u) {
         p = resource_allocate_impl(RES_CARD_RING, n * 8u * MOD3_RING_N, 0, 1u << RESOURCE_CACHE_BANK);
+        if (!p) p = resource_allocate_impl(RES_CARD_RING, n * 8u * MOD3_RING_N, 0, 0);
+    }
     UA_MEMORY_GUARD_ON();
     if (!p) { rcd.short_ram++; return 0; }
     rcd.slices = n * 2u;                         /* (the loop halved it once more) */
