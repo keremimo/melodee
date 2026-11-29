@@ -64,9 +64,18 @@ static int kt_sheet_on(void)
     return (pop.on == POP_SHEET && (pop.rows == SHEET_KIT || pop.rows == SHEET_KITC || pop.rows == ks_rows)) || ped_on();
 }
 static int32_t kt_par(uint32_t row, int32_t turn, char *label, char *value);
+/* the kit track t records into: its KIT 1..8 record, a card kit's (MOD3_NREC + slot), -1 none */
+static int32_t kt_kit_of(const track_t *t)
+{
+#if MELODEE_CARD_RINGS
+    int32_t c = rck_of(t);
+    if (c >= 0) return (int32_t)MOD3_NREC + c;
+#endif
+    return pads_rec(t);
+}
 static void kit_rec_hear(const track_t *t, uint32_t note, uint32_t vel)
 {
-    if (!ks.on || t != &trk[ks.trk] || pads_rec(t) < 0)
+    if (!ks.on || t != &trk[ks.trk] || kt_kit_of(t) < 0)
         return;
     if (vel) { kh.note = (uint8_t)note; kh.t = fm1_ms; kh.down = 1; kh.news = 1; kh.rels = 0; }
     else { kh.rel = (uint8_t)note; kh.rels = 1; }
@@ -163,7 +172,7 @@ static uint32_t kt_mask(void)
 {
     uint32_t m = 1u << ks.trk;
     for (uint32_t k = 0; k < trk_parts(); k++)
-        if (pads_rec(&trk[k]) == (int32_t)ks.slot) m |= 1u << k;
+        if (kt_kit_of(&trk[k]) == (int32_t)ks.slot) m |= 1u << k;
     return m;
 }
 static int kt_src_ok(uint32_t v)
@@ -358,6 +367,7 @@ static int kt_go(void)                                  /* Record: the store mad
     ks.prep = 0;
     ks.hrec = 0;
     kt.lane = (uint8_t)(ks.src != 0);
+    kt.endless = (uint8_t)(ks.slot >= MOD3_NREC);       /* (a card kit's: until OCT+, no silence ends it) */
     kt.cue = 0;
     kt.state = KT_PREP;
     return 1;
@@ -366,7 +376,8 @@ static void kt_arm(void)                                /* Record's OCT+: made r
 {                                                       /* started, ended */
     if (kt.state == KT_OFF && !ks.load) kt_go();
     else if (kt.lane && kt.state == KT_ARMED) kt_now();   /* (cued too: from now) */
-    else if (kt.lane && kt.state == KT_REC) kt_end();
+    else if (kt.state == KT_ARMED) kt_stop();           /* (USB, nothing heard yet: not armed) */
+    else if (kt.state == KT_REC) kt_end();              /* (any take: OCT+ ends it) */
     kt_sheet(KR_REC);
 }
 static void kt_clear(void)

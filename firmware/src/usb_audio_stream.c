@@ -272,7 +272,7 @@ static struct {
     volatile uint32_t n, r;                           /* taken, the ISR's count; fed, the main loop's */
     uint32_t ri;                                      /* the next sample to feed's place */
     volatile uint8_t state, over;                     /* over: the synth fell a whole ring behind */
-    volatile uint8_t lane, cue;                       /* lane: the take comes from take_lane (Record kit's SOURCE a
+    volatile uint8_t lane, cue, endless;             /* endless: no silence ends it (a card kit's: OCT+ does) */                       /* lane: the take comes from take_lane (Record kit's SOURCE a
                                                        * track or the mix), not USB; cue: 1 it starts as the transport
                                                        * does, 2 it did and ends as the transport stops */
 } kt;
@@ -314,7 +314,7 @@ static void kt_hear(uint32_t pr, uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
         uint32_t pi = ((pr + i) & (UA_RING - 1u)) * 2u;
-        if (!kt_put((ua.play[pi] + ua.play[pi + 1u]) >> 1, 1)) return;
+        if (!kt_put((ua.play[pi] + ua.play[pi + 1u]) >> 1, !kt.endless)) return;
     }
 }
 #if REC_TAKES
@@ -404,7 +404,7 @@ static void ua_audio(int32_t *out, const int32_t *tracks, uint32_t n, uint32_t v
         ;
     else if (playback && kt.state)
         kt_hear(ua.pr, n);
-    else if (kt.state == KT_REC && (kt.quiet += n) >= KT_END)   /* the stream stopped (a player closes it right after */
+    else if (kt.state == KT_REC && !kt.endless && (kt.quiet += n) >= KT_END)   /* the stream stopped (a player closes it right after */
         kt.state = KT_DONE;                                       /* the sound): its silence ends the take as well */
 #endif
     if (playback)
