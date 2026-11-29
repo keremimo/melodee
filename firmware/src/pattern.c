@@ -25,9 +25,13 @@
 #define PAT_BLOCK_CHUNKS ((PAT_BLOCK_STEPS * STEP_PACKED_BYTES + PAT_CHUNK_BYTES - 1u) / PAT_CHUNK_BYTES)
 #define PAT_SHARED_LIMIT 0                       /* (a RAM budget shared by the banks: the pool holds them all dense instead) */
 #define PAT_DENSE_BUDGET (NTRK * 8u * 4u * PAT_BLOCK_CHUNKS)
-/* every inactive bank dense: the parts' NPAT - 1, the MIDI-only tracks' NPAT_MIDI - 1. Encoding a bank never runs out
- * (whatever path wrote the playing pattern); what a project may hold is the save's room (pattern_room) */
-#define PAT_CHUNKS ((NPART * (NPAT - 1u) + NMIDI * (NPAT_MIDI - 1u)) * PAT_BLOCKS * PAT_BLOCK_CHUNKS)
+/* What the pool must hold is what a project record can: its steps fit the record's tail (PAT_TAIL_BYTES, pattern_store.c
+ * BANK_TAIL_SIZE, a 1.x record's dense banks too), and a block's chunks round its 8-byte steps up by at most 8 bytes,
+ * 4 blocks a bank, against the save's 8-byte bank head: 32 bytes a bank more at most. Edits are admitted against the
+ * save's room (pattern_room), smaller still; pattern_encode refuses a bank the pool cannot take (never past its end). */
+#define PAT_BANKS (NPART * (NPAT - 1u) + NMIDI * (NPAT_MIDI - 1u))
+#define PAT_TAIL_BYTES 14684u
+#define PAT_CHUNKS ((PAT_TAIL_BYTES + PAT_BANKS * 32u + PAT_CHUNK_BYTES - 1u) / PAT_CHUNK_BYTES)
 #ifndef PAT_RETAINED_MAX
 #define PAT_RETAINED_MAX 960u                  /* (the retained SRAM .noinit leaves; fm1-base: platform/melodee_app.c) */
 #endif
@@ -241,6 +245,9 @@ static void pattern_decode_block(const pattern_block_t *b, step_t *steps)
 static void pattern_encode(uint32_t k, uint32_t bank, const pattern_t *p)
 {
     pattern_free_bank(k, bank);
+    if (pattern_steps_cost(p->step, NSTEP) > PAT_CHUNKS - pattern_pool_used) {   /* (no admitted edit or record gets here) */
+        pattern_full = 1; memcpy(pattern_timings[k][bank], p->timing, sizeof p->timing); return;
+    }
     for (uint32_t b = 0; b < PAT_BLOCKS; b++) pattern_encode_block(&pattern_blocks[k][bank][b], p->step + b * PAT_BLOCK_STEPS);
     memcpy(pattern_timings[k][bank], p->timing, sizeof p->timing);
 }

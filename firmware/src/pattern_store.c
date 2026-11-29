@@ -109,6 +109,7 @@ static int bank_step_pack(uint8_t *b, const step_t *s)
     return 1;
 }
 #define BANK_TAIL_SIZE (BANK_STORE_SIZE-BANK_ACTIVE_OFF)
+_Static_assert(BANK_TAIL_SIZE <= PAT_TAIL_BYTES, "the pattern pool holds a record's steps (pattern.c PAT_CHUNKS)");
 /* timed notes of an owner past the FUN record's directory: the count FBKL keeps */
 static uint32_t bank_rec_count(const project_t *q, uint32_t owner)
 {
