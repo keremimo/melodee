@@ -9,10 +9,13 @@
  * full scale), its length to 10 ms after its last sample above -60 dBFS (the slices after that stay, unplayed).
  * The includer gives KT_ON (usb_audio_stream.c), drum_enc.c, and the record's calls: kt_h_write(off, src, n) (each
  * payload byte once, src RAM), kt_h_end(slot, len) (published once checked: 0, -2 not playable, -5 no room, -n),
- * kt_h_abort(). Every function here is built for size (TK_SIZE) as tools/size_fns.py builds kit_take.c's. */
+ * kt_h_abort(). Every function here is built for size (TK_SIZE) as tools/size_fns.py builds kit_take.c's.
+ * A take into a card kit's pad (tk_begin's card: mod_abi3.h host 7, the whole record on the memory card) keeps more:
+ * 48 dB under each slice's level (TK_SNR_CARD) and every pad at 44.1 kHz, the kick and the toms too. */
 enum { KM_NONE, KM_KEPT, KM_QUIET, KM_ROOM, KM_FLASH };   /* a take's end, as the sheet shows it */
 #define TK_SIZE __attribute__((minsize))
 #define TK_SNR 30                                    /* dB under each slice's level */
+#define TK_SNR_CARD 48                               /* .. a card take's */
 #define TK_STAGE 512u                                /* samples staged for the encoder (at the take's rate) */
 #define TK_PAGE 64u                                  /* words written at a time: a flash page's 256 bytes */
 #define TK_QUIET 33                                  /* -60 dBFS: a take's end after its last sample above */
@@ -83,12 +86,12 @@ static TK_SIZE int tk_in(int32_t s)
     return tk_stage(dke_clip((-tk.h[0] + 9 * tk.h[2] + 16 * tk.h[3] + 9 * tk.h[4] - tk.h[6]) >> 5));
 }
 
-/* a take for pad of record slot, room its bytes */
-static TK_SIZE void tk_begin(uint32_t slot, uint32_t pad, uint32_t room)
+/* a take for pad of record slot, room its bytes; card: the host keeps it on a memory card */
+static TK_SIZE void tk_begin(uint32_t slot, uint32_t pad, uint32_t room, uint32_t card)
 {
     memset(&tk, 0, sizeof tk);
-    dke_begin(&tk.e, TK_SNR, 0);
-    tk.slot = slot; tk.pad = pad; tk.half = (uint32_t)tk_low(pad); tk.room = room;
+    dke_begin(&tk.e, card ? TK_SNR_CARD : TK_SNR, 0);
+    tk.slot = slot; tk.pad = pad; tk.half = card ? 0u : (uint32_t)tk_low(pad); tk.room = room;
     tk.off = DRK_PAD_BYTES;                          /* (the header: last, tk_end) */
     tk.on = 1;
 }

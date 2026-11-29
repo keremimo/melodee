@@ -156,6 +156,30 @@ static const uint8_t *bank_ext_patch(const project_t *q, uint32_t k, int runtime
         return src < NPART && patch_eng_of(src) == e ? (*len = n, patch_of(src)) : 0;
     return bank_blob[k] && bank_blob_eng[k] == e ? (*len = bank_blob_len[k], bank_blob[k]) : 0;
 }
+/* part k's card kit (mod_abi3.h host 7, rec_card.c): its name as the end block keeps it, a part's entry of its own
+ * ("CKN1", then the name; the engine byte the part's) that an older firmware takes for a patch its synth never reads (a
+ * pads synth with records has a 1.x store format); its length into b (4 + RCK_NAME at most), 0 none. A capture: the
+ * part's card kit's; else the one the record read last had */
+#define BANK_CKN 0x314E4B43u                     /* "CKN1" */
+static int bank_is_ckn(const uint8_t *b, uint32_t len) { uint32_t m; if (!b || len < 5u) return 0; memcpy(&m, b, 4); return m == BANK_CKN; }
+static uint32_t bank_ext_ckit(const project_t *q, uint32_t k, int runtime, uint8_t *b)
+{
+#if MELODEE_CARD_RINGS
+    if (runtime) {
+        uint32_t src = cap_map(k), n = 0;
+        int32_t c = src < NTRK ? rck_of(&trk[src]) : -1;
+        const char *nm = c >= 0 ? rck_name((uint32_t)c) : "";
+        if (!nm[0] || q->t[k].engine != trk[src].eng_req) return 0;
+        memcpy(b, &(uint32_t){BANK_CKN}, 4);
+        for (; nm[n] && n < 32u; n++) b[4u + n] = (uint8_t)nm[n];
+        return 4u + n;
+    }
+#endif
+    (void)runtime;
+    if (!bank_is_ckn(bank_blob[k], bank_blob_len[k]) || bank_blob_eng[k] != q->t[k].engine || bank_blob_len[k] > 36u) return 0;
+    memcpy(b, bank_blob[k], bank_blob_len[k]);
+    return bank_blob_len[k];
+}
 /* the end block a capture needs (bank_ext, bank_ext_len): 0 none */
 static void bank_ext_plan(const project_t *q, int runtime)
 {
@@ -163,8 +187,11 @@ static void bank_ext_plan(const project_t *q, int runtime)
     for (uint32_t e = 0; e < NENGINES; e++)
         if (eng_map_own(e) && bank_names(q, e))
             n += EMAP_ENTRY;
+    uint8_t ck[40];
     for (uint32_t k = 0, len; k < PROJ_TRK; k++)
         if (bank_ext_patch(q, k, runtime, &len))
+            n += 4u + len;
+        else if ((len = bank_ext_ckit(q, k, runtime, ck)) != 0)
             n += 4u + len;
     bank_ext = 1;                                   /* (2.0: always, the synths' entries) */
     bank_ext_len = n + BANKR_TRAIL;
@@ -182,7 +209,10 @@ static void bank_ext_write(uint8_t *raw, const project_t *q, int runtime)
             ne++;
         }
     for (uint32_t k = 0; k < PROJ_TRK; k++) {
+        uint8_t ck[40];
         const uint8_t *p = bank_ext_patch(q, k, runtime, &len);
+        if (!p && (len = bank_ext_ckit(q, k, runtime, ck)) != 0)
+            p = ck;                                 /* (a card kit's name) */
         if (!p)
             continue;
         b[pos] = (uint8_t)k; b[pos + 1u] = q->t[k].engine; b[pos + 2u] = (uint8_t)len; b[pos + 3u] = (uint8_t)(len >> 8);

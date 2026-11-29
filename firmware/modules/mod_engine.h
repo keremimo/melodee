@@ -63,6 +63,8 @@ static const mod_rec_v3 *mod_imp_rec;
 static const uint8_t *mod_imp_rec_list;        /* (host 6) */
 static const volatile uint32_t *mod_imp_rec_gen;
 static const uint8_t *mod_imp_rec_base;
+static mod_rings_v3 *mod_imp_rings;              /* (host 7: 0, no card) */
+static const mod_cpad_v3 *mod_imp_cpad;
 #define voice_scale_pitch (*mod_imp_voice_scale_pitch)
 #define trk_nvoice (*mod_imp_trk_nvoice)
 #define input_octave (*mod_imp_input_octave)
@@ -141,6 +143,8 @@ static int mod_engine_bind(const mod_host_v3 *h, uint32_t self)
     mod_imp_rec_gen = h->rec_gen;
     mod_imp_rec_base = h->rec_base;
     mod_imp_rec_list = h->version >= 6u && h->size >= MOD3_HOST_SIZE(6u) ? h->rec_list : 0;
+    mod_imp_rings = h->version >= 7u && h->size >= MOD3_HOST_SIZE(7u) ? h->rings : 0;
+    mod_imp_cpad = mod_imp_rings ? h->cpad : 0;
     return 0;
 }
 #if defined(FM1_IRQ_TARGET) || defined(MOD_NATIVE)

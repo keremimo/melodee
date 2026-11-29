@@ -24,6 +24,18 @@ static uint16_t rec_pend;                        /* kits with a stored pad recor
 static uint64_t rec_put_owner;                   /* the record being written: its owner's ID (rec_put_begin) */
 static uint32_t rec_name_obj(uint32_t u) { return ST_RFILE0 + u; }
 static uint32_t rec_pad_obj(uint32_t s) { return ST_SFILE0 + s; }
+#if MELODEE_CARD_RINGS
+/* a card kit's pad (slot MOD3_NSMP + kit * MOD3_RPAD + pad, mod_abi3.h host 7): its take a whole record on the card,
+ * none of it in the flash (rec_card.c) */
+static int rcd_take_begin(uint32_t s, uint8_t *stage, uint32_t n);
+static int rcd_take_write(uint32_t off, const void *src, uint32_t n);
+static int rcd_take_end(uint32_t s, uint32_t len);
+static void rcd_take_abort(void);
+static int rcd_pad_delete(uint32_t s);
+#define REC_CARD_SLOT(s) ((s) >= ST_NSMP && (s) < ST_NSMP + MOD3_NCKIT * MOD3_RPAD)
+#else
+#define REC_CARD_SLOT(s) 0
+#endif
 
 /* kit u's pad records' bounds (its owner's pads): their sectors at most (0: no owner), bytes at least, the kit's pads */
 static uint32_t rec_bounds(uint32_t u, uint32_t *rmin, uint32_t *rpad)
@@ -193,6 +205,10 @@ static int rec_hidden(uint32_t s) { return s < ST_NSMP && !rec_tab[s].n && rec_p
 /* pad record s emptied: the audio leaves it first, then every copy's header goes (storage.c) */
 static int rec_delete_pad(uint32_t s)
 {
+#if MELODEE_CARD_RINGS
+    if (REC_CARD_SLOT(s))
+        return rcd_pad_delete(s);
+#endif
     if (s >= ST_NSMP)
         return -1;
     if (rec_tab[s].n) {
@@ -292,6 +308,10 @@ static int rec_put_name(uint32_t u, const char *name, uint32_t n)
 static st_stream_t rec_w;
 static uint8_t rec_take_on, *rec_stage;
 static uint32_t rec_take_slot, rec_stage_n;
+#if MELODEE_CARD_RINGS
+static uint8_t rec_take_card;                    /* the take is a card kit's pad's */
+static int rec_take_tocard(void) { return rec_take_on && rec_take_card; }
+#endif
 static void rec_take_stage(uint8_t *p, uint32_t n) { rec_stage = p; rec_stage_n = n; }
 /* its room in bytes: the stage's, the free store's (-n none, -5 no room) */
 static int rec_take_begin(uint32_t s)
@@ -299,6 +319,14 @@ static int rec_take_begin(uint32_t s)
     uint32_t rmin, rpad, max, room;
     int rc;
     rec_take_on = 0;
+#if MELODEE_CARD_RINGS
+    rec_take_card = 0;
+    if (REC_CARD_SLOT(s)) {
+        int r = rec_stage ? rcd_take_begin(s, rec_stage, rec_stage_n) : -1;
+        if (r > 0) { rec_take_on = rec_take_card = 1; rec_take_slot = s; }
+        return r;
+    }
+#endif
     if (s >= ST_NSMP || !rec_stage)
         return -1;
     max = rec_owner_bounds(s / MOD3_RPAD, &rmin, &rpad);
@@ -317,6 +345,10 @@ static int rec_take_write(uint32_t off, const void *src, uint32_t n)
 {
     if (!rec_take_on)
         return -1;
+#if MELODEE_CARD_RINGS
+    if (rec_take_card)
+        return rcd_take_write(off, src, n);
+#endif
     if (off > rec_stage_n || n > rec_stage_n - off)
         return -5;
     memcpy(rec_stage + off, src, n);
@@ -324,6 +356,11 @@ static int rec_take_write(uint32_t off, const void *src, uint32_t n)
 }
 static void rec_take_abort(void)
 {
+#if MELODEE_CARD_RINGS
+    if (rec_take_on && rec_take_card)
+        rcd_take_abort();
+    rec_take_card = 0;
+#endif
     rec_take_on = 0;
     if (st_stream_open == rec_w.generation) st_stream_open = 0;
 }
@@ -331,6 +368,12 @@ static void rec_take_abort(void)
 static int rec_take_end(uint32_t s, uint32_t len)
 {
     int rc = 0;
+#if MELODEE_CARD_RINGS
+    if (rec_take_on && rec_take_card) {
+        rec_take_on = rec_take_card = 0;
+        return s == rec_take_slot ? rcd_take_end(s, len) : (rcd_take_abort(), -1);
+    }
+#endif
     if (!rec_take_on || s != rec_take_slot || len > rec_stage_n)
         return -1;
     rec_take_on = 0;
@@ -486,4 +529,7 @@ static void rec_hooks(void)
     rec_hook.take_write = rec_take_write;
     rec_hook.take_end = rec_take_end;
     rec_hook.take_abort = rec_take_abort;
+#if MELODEE_CARD_RINGS
+    rec_hook.take_card = rec_take_tocard;
+#endif
 }

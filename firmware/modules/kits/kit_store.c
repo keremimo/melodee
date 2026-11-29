@@ -22,12 +22,9 @@ static int drk_pad_check(const uint8_t *secs, uint32_t nsec, uint32_t len)
     const drk_pad_t *H = (const drk_pad_t *)(const void *)DRK_SEC(secs[0]);
     if (len < DRK_PAD_BYTES || len > nsec * DRK_SECBYTES || len <= (nsec - 1u) * DRK_SECBYTES || (len & 7u))
         return 1;
-    if (H->magic != DRK_PAD_MAGIC || H->bytes != DRK_PAD_BYTES || H->pad >= DRK_NPAD || H->codec != DRK_CODEC_LMS)
-        return 2;
-    if (!H->n || H->inc < 4096u || H->inc > 32768u || !H->gain || H->st < -24 || H->st > 24 ||
-        H->tone < -64 || H->tone > 63 || H->out > 16384u || H->ms > 30000u || H->pivot < 20u || H->pivot > 20000u ||
-        (H->loop_at ? H->loop_at >= H->n : H->loop_slice != 0))
-        return 4;
+    int bad = drk_pad_head(H);
+    if (bad)
+        return bad;
     uint32_t slices = len / 8u, k = DRK_FIRST, idx = 0, looped = !H->loop_at;
     while (idx < H->n) {
         const uint32_t *w = k < slices ? drk_slice_at(secs, nsec, k) : 0;

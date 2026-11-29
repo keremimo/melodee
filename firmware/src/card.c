@@ -54,8 +54,21 @@ static char card_mods[NMOD][13] __attribute__((section(".pool")));   /* slot k's
 #define card_mods_bind() ((void)0)
 #define card_mods_unbind() ((void)0)
 #endif
+#ifdef REC_STORE
+static void rcd_poll(uint32_t now);                     /* (rec_card.c: card kits' rings and takes) */
+static void rcd_lost(void);
+static void rck_mounted(void);
+static int rck_live(void);
+#else
+#define rcd_poll(now) ((void)0)
+#define rcd_lost() ((void)0)
+#define rck_mounted() ((void)0)
+#define rck_live() 0
+static void lcd_svc(void) {}
+#endif
 static void card_lost(void)
 {
+    rcd_lost();
     card_mods_unbind();
     sd_unmount();
     card.state = CARD_NONE;
@@ -127,6 +140,8 @@ static void card_start(void)
     card_scan();
     card_mods_bind();
     if (card.state == CARD_READY)
+        rck_mounted();                                  /* (the card kits playing: their heads from this card) */
+    if (card.state == CARD_READY)
         ui_message("CARD READY");
     else if (card.state == CARD_NOFS)
         ui_say("CARD NOT FAT32", "FORMAT IT ON A COMPUTER");
@@ -144,6 +159,8 @@ static void card_poll(uint32_t now)
         return;
     }
 #endif
+    if (card.state == CARD_READY)
+        rcd_poll(now);                                  /* (every pass: a card kit's rings topped up) */
     if (!card.look && now - card.t < CARD_POLL_MS)
         return;
     card.t = now;
@@ -181,6 +198,7 @@ static void card_drive_on(void)
     while (n >= 16u && !(p = resource_allocate_impl(RES_CARD_DRIVE, n * 1024u, 0, 1u << RESOURCE_CACHE_BANK))) n /= 2u;
     UA_MEMORY_GUARD_ON();
     if (!p || ((uintptr_t)p & 3u)) { resource_release(RES_CARD_DRIVE); ui_message("NO MEMORY"); return; }
+    rcd_lost();
     card_mods_unbind();
     sd_unmount();
     if (sdk_begin(p, p + n * 512u, n)) {

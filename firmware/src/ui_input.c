@@ -1459,6 +1459,11 @@ static void edit_param(uint32_t slot, int32_t steps)
         } else v = enum_step(d, *vp, d->min + (midi_edit_value * (d->max - d->min) + 63) / 127);
     } else {
         v = accel(EN_K1 + slot, steps, desc_range(d));
+#if MELODEE_RECORDS
+        if (d->fmt == F_ENUM && pads_rec_names(d) >= 0) v = pads_kit_turn(TSEL, d, *vp, *vp + v);   /* (KIT: the card's
+                                                                                  * kits after the records', by name) */
+        else
+#endif
         v = fx_names(d) ? fx_step(d, *vp, v) : enum_step(d, *vp, clamp(*vp + v, d->min, d->max));
     }
     if (pg->scope == SC_TRACK && pg->graph == GR_FXRACK && slot == 0u && *vp != v && fx_is_midi(v)) {
@@ -2391,7 +2396,7 @@ static void ui_confirm_accept(void)
 #endif
 #if REC_TAKES
     } else if (kind == CF_DEL_KIT) {
-        kit_rec_delete(ui.confirm_trk % MOD3_NREC);
+        kit_rec_delete(ui.confirm_trk % (MOD3_NREC + MOD3_NCKIT));
 #endif
     } else if (kind == CF_TAKE_JAM) {
         jam_take();

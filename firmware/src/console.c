@@ -425,6 +425,26 @@ static void con_params(void)
     }
 }
 
+#if MELODEE_SD && defined(REC_STORE)
+static void con_card(const char *p)                              /* card kits' rings and heads (rec_card.c) */
+{
+    con_kv("gap_max_us", (int32_t)rcd.gap_max);         /* (the longest wait for the card while a ring was claimed) */
+    con_kv("svc", (int32_t)rcd.svc_n);
+    con_kv("svc_us", (int32_t)rcd.svc_us);
+    con_kv("under", (int32_t)rec_rings->under);         /* (hits faded: the card behind, gone, no ring free) */
+    con_kv("opens", (int32_t)rcd.opens);
+    con_kv("fails", (int32_t)rcd.fails);
+    con_kv("reclaims", (int32_t)rcd.reclaims);
+    con_kv("kb", (int32_t)rcd.kb);
+    con_kv("slices", rcd.mem ? (int32_t)rcd.slices : 0);
+    con_kv("short_ram", (int32_t)rcd.short_ram);
+    for (uint32_t k = 0; k < MOD3_RING_N; k++)
+        if (rec_rings->r[k].req) { con_kx("req", rec_rings->r[k].req); con_kv("wr", (int32_t)(rec_rings->r[k].wr - rec_rings->r[k].rd)); }
+    for (uint32_t c = 0; c < MOD3_NCKIT; c++)
+        if (rck[c].on) { con_puts(rck[c].name); con_kv(rck[c].missing ? " missing" : " head_b", (int32_t)rck[c].bytes); }
+    if (p && con_word(&p, "reset")) rcd.gap_max = rcd.svc_n = rcd.svc_us = 0;
+}
+#endif
 static void con_exec(const char *p)
 {
     if (con_word(&p, "help") || con_word(&p, "?"))
@@ -435,6 +455,10 @@ static void con_exec(const char *p)
 #endif
     else if (con_word(&p, "status"))
         con_status();
+#if MELODEE_SD && defined(REC_STORE)
+    else if (con_word(&p, "card"))
+        con_card(p);
+#endif
     else if (con_word(&p, "dbg"))
         con_dbg();
     else if (con_word(&p, "crash"))

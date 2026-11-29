@@ -556,9 +556,19 @@ static void fm1_main(void)
         smk_wheels();
         padled_flush();                                 /* the pads' colours, between LCD transfers */
 #endif
+#if MELODEE_SD
+        lcd_svc_on = (uint8_t)rck_live();               /* (a card kit's rings served between the screen's bands;
+                                                         * none bound: the screen goes out as before) */
+#endif
         ui_draw();
+#if MELODEE_SD
+        lcd_svc_on = 0;
+#endif
         melodee_dbg.stage = 9;
         while (fm1_ms - m < 15u) {                               /* ~60 UI frames/s at most */
+#if MELODEE_SD
+            if (card.state == CARD_READY) lcd_svc();    /* (a claim made while the loop waits) */
+#endif
             ui_input();
 #if BOARD_SMK37
             smk_wheels();                       /* (bends follow the wheel, not the screen) */

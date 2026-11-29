@@ -18,7 +18,13 @@ enum { DVT_PUNCH, DVT_ROUND, DVT_SNARE, DVT_CLAP, DVT_HATC, DVT_HATO, DVT_TOM, D
 #define MELODEE_USER_KITS 1                      /* the user's kits (kit_store.c): KIT 9..16, played by drum_real.c, both boards */
 #endif
 #define DK_NUSER 8u
-#define DK_KIT_MAX (DK_USER0 + (int)DK_NUSER - 1)
+/* card kits (mod_abi3.h host 7): KIT 17..20 after the flash's eight, the host's card kits playing (any number on the
+ * card, MOD3_NCKIT at once); a host without the card never offers them */
+#ifndef DK_NCARD
+#define DK_NCARD (MELODEE_USER_KITS ? 4u : 0u)
+#endif
+#define DK_CARD0 (DK_USER0 + (int)DK_NUSER)
+#define DK_KIT_MAX (DK_USER0 + (int)(DK_NUSER + DK_NCARD) - 1)
 #define DK_LAST (MELODEE_USER_KITS ? DK_KIT_MAX : DK_FM)
 static const uint8_t DV_TYPE_LANE[DVT_COUNT] = {
     DV_KICK, DV_KICK, DV_SNARE, DV_CLAP, DV_HATC, DV_HATO, DV_TOM, DV_TOM, DV_RIM, DV_RIM, DV_BELL, DV_BELL,
