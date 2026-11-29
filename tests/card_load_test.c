@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
+/* Card kits under load (rec_card.c, drum_real.c's rings): a card kit's long pads struck over and over while the main
+ * loop does what a project with synth patterns makes it do, the card costing what the FM-1's costs (a stream opened
+ * ~1.2 ms, a block ~0.4 ms, now and then the card busy inside itself), the audio playing all the while (each block
+ * rendered as the clock passes it, inside a card read too: the audio interrupt). The main loop is a pass of work
+ * without a card service (a stall: the screen's parts, a synth module moved, a project step) then its services; the
+ * stalls are drawn from what the FM-1 showed (card_stats.py gap_max_us: 20-54 ms at worst). Every hit must play whole:
+ * no underrun of any kind (heads, mid-stream, a ring dry), at up to eight hits sounding at once. */
+#include <stdint.h>
+static uint32_t sim_us;                          /* the simulated clock, us */
+static void sim_cost(uint32_t us);
+static uint32_t hs_now(void) { return sim_us; }
+#define RCD_HOST_STREAM 1
+#define RCD_US() sim_us
+#define CARD_COST(us) sim_cost(us)
+#define CARD_OPEN_US card_open_us
+#define CARD_BLOCK_US card_block_us
+#define CARD_SPIKE_N card_spike_n
+#define CARD_SPIKE_US card_spike_us
+static uint32_t card_open_us = 1200u, card_block_us = 400u, card_spike_n = 300u, card_spike_us = 10000u;
+#define CARD_RING_LIB 1
+#include "card_ring_test.c"
+
+static uint64_t blk_at;                          /* the next audio block's time, us * FS (exact) */
+static uint32_t blocks, hit_every, hit_n, hit_pads, hit_pad0, hits;
+static uint32_t und[7], under_seen, sim_depth;
+static int32_t peak_out;
+static void sim_block(void)
+{
+    int32_t o[CTL];
+    if (hit_every && blocks % hit_every == 0u && hits < hit_n) {   /* (the sequencer: in the audio's time) */
+        trk_note_on(&trk[0], (uint8_t)(60u + hit_pad0 + hits % hit_pads), 110);
+        hits++;
+    }
+    track_render(&trk[0], o, CTL);
+#ifdef RCD_AUDIO_ANSWER
+    rcd_audio();                                 /* (the block's end: claims answered, mix.c) */
+#endif
+    for (uint32_t i = 0; i < CTL; i++) if (abs(o[i]) > peak_out) peak_out = abs(o[i]);
+    uint32_t u = rec_rings->under, d = u - under_seen;
+    static const uint8_t SH[7] = {0, 4, 8, 16, 20, 24, 28};
+    for (uint32_t k = 0; k < 7u; k++) und[k] += ((u >> SH[k]) - (under_seen >> SH[k])) & 15u;
+    (void)d;
+    under_seen = u;
+    blocks++;
+}
+/* us of time spent by the main loop (a card read, a stall): the audio blocks due meanwhile rendered */
+static void sim_cost(uint32_t us)
+{
+    uint32_t to = sim_us + us;
+    sim_depth++;
+    while (blk_at / FS <= to) {
+        sim_us = (uint32_t)(blk_at / FS);
+        fm1_ms = sim_us / 1000u;
+        sim_block();
+        blk_at += (uint64_t)CTL * 1000000u;
+    }
+    sim_us = to;
+    fm1_ms = sim_us / 1000u;
+    sim_depth--;
+}
+static uint32_t lcg2 = 12345u;
+static uint32_t rnd(uint32_t n) { lcg2 = lcg2 * 1664525u + 1013904223u; return (lcg2 >> 8) % n; }
+/* one main loop pass: a stall (no card service) drawn from the mix, then the pass's services */
+static uint32_t stall_max, lend_on = 1;
+static void sim_pass(const uint16_t *mix_ms, uint32_t n)
+{
+    uint32_t s = mix_ms[rnd(n)] * 1000u + rnd(1000u);
+    if (s > stall_max) stall_max = s;
+    if (lend_on) hs_lend();                     /* (the screen drew meanwhile: lcd.c sd_bus_lend ended the card's side) */
+    sim_cost(s);
+    rcd_poll(sim_us / 1000u);
+}
+typedef struct {
+    const char *name;
+    uint32_t every_ms, n, pads, pad0;            /* a hit every_ms apart, n of them, cycling pads pad0.. */
+    const uint16_t *mix;                         /* the main loop's stalls, ms (drawn evenly) */
+    uint32_t nmix;
+} scen_t;
+static uint32_t scen_run(const scen_t *S, double secs)
+{
+    for (uint32_t k = 0; k < MOD3_RING_N; k++) rec_rings->r[k].req = 0;   /* (the last scenario's hits: kit_on clears
+                                                  * the part without letting their rings go) */
+    sim_cost(20000u);
+    rcd_poll(sim_us / 1000u);
+    kit_on(8);
+    rec_rings->under = under_seen = 0;
+    memset(und, 0, sizeof und);
+    rcd.gap_max = 0;
+    blocks = hits = 0;
+    hit_every = S->every_ms * FS / 1000u / CTL;
+    hit_n = S->n;
+    hit_pads = S->pads;
+    hit_pad0 = S->pad0;
+    stall_max = 0;
+    peak_out = 0;
+    uint32_t end = sim_us + (uint32_t)(secs * 1e6), st0 = rcd.streamed, sw0 = rcd.switches, op0 = rcd.opens,
+             fa0 = rcd.fails, ram0 = rcd.short_ram;
+    while (sim_us < end) sim_pass(S->mix, S->nmix);
+    hit_every = 0;
+    uint32_t bad = und[0] + und[1] + und[2] + und[3] + und[4] + und[5];
+    printf("CARD LOAD: %-44s hits %3u, stall <= %2u ms, gap %5u us | under: pad mid %u, key mid %u, dry %u, pad head %u, "
+           "key head %u, first %u | blocks %u, switches %u, opens %u, fails %u, no RAM %u, held %u\n",
+           S->name, hits, stall_max / 1000u, rcd.gap_max, und[0], und[1], und[2], und[3], und[4], und[5],
+           rcd.streamed - st0, rcd.switches - sw0, rcd.opens - op0, rcd.fails - fa0, rcd.short_ram - ram0, rings_held());
+    return bad;
+}
+
+int main(void)
+{
+    static uint8_t stage[FS * 4u];
+    int room;
+    memset(nor, 0xFF, sizeof nor);
+    rec_scan();
+    rec_take_stage(stage, sizeof stage);
+    rcd_poll(0);
+    kit_on(0);
+    int32_t c = rck_new();
+    check("a card kit: slot 0", c == 0);
+    uint32_t n = steady(src, FS * 6u, 0.8f);
+    kit_on(8);
+    check("a 6 s pad taken onto the card (PAD01)", take(8, 0, src, n, &room) == MOD3_TK_KEPT);
+    int f = pad_file(0, 0);
+    for (uint32_t p = 1; f >= 0 && p < 8u; p++) {   /* (eight long pads: PAD02..08 the same bytes, files of their own) */
+        char path[64];
+        rck_path(path, rck[0].name, (int32_t)p);
+        memcpy(file_copy, fs[f].d, fs[f].size);
+        fs_put(path, file_copy, fs[f].size);
+    }
+    uint32_t ns = steady(src, FS * 4u / 10u, 0.8f);   /* (eight short ones, PAD09..16: 0.4 s, ~10 KB, the FM-1's) */
+    kit_on(8);
+    check("a 0.4 s pad taken onto the card (PAD09)", take(8, 8, src, ns, &room) == MOD3_TK_KEPT);
+    int g = pad_file(0, 8);
+    for (uint32_t p = 9; g >= 0 && p < 16u; p++) {
+        char path[64];
+        rck_path(path, rck[0].name, (int32_t)p);
+        memcpy(file_copy, fs[g].d, fs[g].size);
+        fs_put(path, file_copy, fs[g].size);
+    }
+    check("eight long pads and eight short ones, their heads in RAM", f >= 0 && g >= 0 && rck_load(0) == 0 &&
+          rec_cpad[7].head && rec_cpad[15].head);
+    printf("CARD LOAD:   short pad file %u B\n", g >= 0 ? fs[g].size : 0u);
+    printf("CARD LOAD:   pad file %u B, head %u B (%u ms); card: open %u us, block %u us, busy %u us every %u blocks\n",
+           f >= 0 ? fs[f].size : 0u, rec_cpad[0].n * 8u, head_ms(0, 0), card_open_us, card_block_us, card_spike_us,
+           card_spike_n);
+
+    static const uint16_t CALM[] = {2, 3, 3, 4, 5, 8};
+    static const uint16_t SYNTHS[] = {3, 3, 5, 8, 12, 12, 15, 20};          /* (FM-1 with synth patterns: 20 ms seen) */
+    static const uint16_t HEAVY[] = {3, 5, 8, 12, 15, 20, 30, 40};          /* (before the loop's services: 54 ms seen) */
+    static const uint16_t WORST[] = {3, 8, 15, 25, 40, 50};                 /* (past anything the FM-1 showed since) */
+    const scen_t SC[] = {
+        {"long: one hit a second, calm loop", 1000u, 6u, 8u, 0u, CALM, 6u},
+        {"long: 16ths, calm loop", 125u, 48u, 8u, 0u, CALM, 6u},
+        {"long: 16ths, synth patterns' loop", 125u, 48u, 8u, 0u, SYNTHS, 8u},
+        {"long: 32nds, synth patterns' loop", 62u, 96u, 8u, 0u, SYNTHS, 8u},
+        {"long: 16ths, heavy loop (40 ms stalls)", 125u, 48u, 8u, 0u, HEAVY, 8u},
+        {"short: 16ths, calm loop", 125u, 48u, 8u, 8u, CALM, 6u},
+        {"short: 16ths, synth patterns' loop", 125u, 48u, 8u, 8u, SYNTHS, 8u},
+        {"short: 32nds, synth patterns' loop", 62u, 96u, 8u, 8u, SYNTHS, 8u},
+        {"short: 64ths, synth patterns' loop", 31u, 192u, 8u, 8u, SYNTHS, 8u},
+        {"short: 32nds, heavy loop (40 ms stalls)", 62u, 96u, 8u, 8u, HEAVY, 8u},
+        {"long: 16ths, 50 ms stalls", 125u, 48u, 8u, 0u, WORST, 6u},
+        {"short: 32nds, 50 ms stalls", 62u, 96u, 8u, 8u, WORST, 6u},
+    };
+    const uint32_t NS = sizeof SC / sizeof SC[0];
+    uint32_t bad[16];
+    for (uint32_t i = 0; i < NS; i++) bad[i] = scen_run(&SC[i], 7.0);
+    for (uint32_t i = 0; i < NS; i++) {
+        char what[120];
+        snprintf(what, sizeof what, "%s: every hit whole", SC[i].name);
+        check(what, bad[i] == 0u);
+    }
+    if (fails) { printf("CARD LOAD: %d FAILED\n", fails); return 1; }
+    printf("CARD LOAD: all checks ok\n");
+    return 0;
+}

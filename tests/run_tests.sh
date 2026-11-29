@@ -709,6 +709,8 @@ if sound && [ $TABLES = 1 ]; then
         card_ring_test -O2 -DMELODEE_USB_AUDIO=1 $FW
     t "PAD EDIT: decoder == player from any checkpoint, SAVE header only, NORM, REVERSE/FADE/CROP/CHOP flash + card, failed job keeps old record" \
         kit_edit_test -O2 -DMELODEE_USB_AUDIO=1 $FW
+    t "CARD LOAD: card kits' long and short pads struck fast while the main loop stalls up to 50 ms and the screen takes the bus, the card's costs modelled: every hit whole" \
+        card_load_test -O2 -DMELODEE_USB_AUDIO=1 $FW
     t "RECORD KIT SOURCE: track/Master tap == USB stems/mix, output unchanged, mute, armed/cued/now start, stop rules" \
         take_source_test -O2 $FW
     t "FM6: the DX7's algorithms, pitch, levels, envelopes, modulation; DC, clipping, macros, patches, voices, cost, demos" \

@@ -83,8 +83,14 @@ static void fs_grow(int k, uint32_t n)
     if (n > fs[k].size) fs[k].size = n;
 }
 static FRESULT f_lseek(FIL *f, FSIZE_t at) { if (!f->open) return FR_DISK_ERR; if (at > fs[f->k].size) fs_grow(f->k, at); f->pos = at; return FR_OK; }
+#ifndef CARD_COST
+#define CARD_COST(us) ((void)0)                  /* (card_load_test.c: the card's time, the audio played meanwhile) */
+#define CARD_OPEN_US 0u
+#define CARD_BLOCK_US 0u
+#endif
 static FRESULT f_read(FIL *f, void *dst, UINT n, UINT *got)
 {
+    CARD_COST(CARD_OPEN_US + (n + 511u) / 512u * CARD_BLOCK_US);
     uint32_t left = fs[f->k].size - f->pos;
     if (!f->open) return FR_DISK_ERR;
     *got = n < left ? n : left;
@@ -181,6 +187,74 @@ static int bank_is_ckn(const uint8_t *b, uint32_t len) { uint32_t m; if (!b || l
 #endif
 static void fm1_irq_off(void) {}
 static void fm1_irq_on(void) {}
+#ifdef RCD_HOST_STREAM
+/* the card's stream (sd.c sd_app_*) over the RAM files: file k's sectors at lba (k + 1) << 16, in two runs (its second
+ * half at | 0x8000: a fragmented file), each block CARD_BLOCK_US, a stream opened CARD_OPEN_US, now and then the card
+ * busy inside itself (CARD_SPIKE_US every CARD_SPIKE_N blocks) */
+enum { SD_E_RANGE = -8, SD_E_BUSY = -11 };
+static uint32_t hs_n0[NFILE], hs_lba, hs_left, hs_open, hs_blocks, hs_lent, hs_reopens, hs_have, hs_fetch, hs_next_us;
+static uint32_t hs_counts[5];
+static uint32_t hs_now(void);
+static void rck_host_map(FIL *f, uint32_t *lba, uint32_t *n, uint32_t *nrun)
+{
+    uint32_t sec = (fs[f->k].size + 511u) / 512u, h = sec / 2u;
+    hs_n0[f->k] = h;
+    *nrun = 0;
+    if (h) { lba[*nrun] = (uint32_t)(f->k + 1) << 16; n[(*nrun)++] = h; }
+    lba[*nrun] = ((uint32_t)(f->k + 1) << 16) | 0x8000u; n[(*nrun)++] = sec - h;
+}
+/* the read-ahead (sd_ahead.h): while the stream is open on the bus, a block lands every CARD_BLOCK_US (the card's own
+ * stalls added) into SD_AHEAD_N slots; the first CARD_OPEN_US * 3/4 after CMD18 */
+static void hs_advance(void)
+{
+    while (hs_fetch && hs_have < 4u && hs_have < hs_left && hs_next_us <= hs_now()) {
+        hs_have++;
+        hs_next_us += CARD_BLOCK_US + (CARD_SPIKE_N && ++hs_blocks % CARD_SPIKE_N == 0u ? CARD_SPIKE_US : 0u);
+    }
+    if (hs_fetch && (hs_have >= 4u || hs_have >= hs_left) && hs_next_us < hs_now())
+        hs_next_us = hs_now();                   /* (slots full: the interrupt waits) */
+}
+static void hs_cmd18(void)
+{
+    CARD_COST(CARD_OPEN_US / 4u);                /* (CMD18 sent; its first block comes later) */
+    hs_fetch = 1;
+    hs_next_us = hs_now() + CARD_OPEN_US * 3u / 4u;
+}
+static int sd_app_open_run(uint32_t lba, uint32_t n)
+{
+    hs_lba = lba; hs_left = n; hs_open = 1; hs_have = 0; hs_lent = 0;
+    hs_cmd18();
+    return 0;
+}
+static void hs_lend(void)                        /* (lcd.c sd_bus_lend: the card's side ended, the slots kept) */
+{
+    if (!hs_open || !hs_fetch) return;
+    hs_advance();
+    hs_fetch = 0;
+    hs_lent = 1;
+}
+static int sd_app_close(void) { hs_open = hs_fetch = hs_have = 0; return 0; }
+static int sd_app_next(void *buf, uint32_t wait_us)
+{
+    if (!hs_open) return -1;
+    if (!hs_left) return SD_E_RANGE;
+    if (hs_lent && hs_have < hs_left) { hs_lent = 0; hs_reopens++; hs_cmd18(); }   /* (opened again past the kept) */
+    hs_advance();
+    if (!hs_have) {
+        uint32_t t = hs_now(), until = hs_next_us < t + wait_us ? hs_next_us : t + wait_us;
+        if (until > t) CARD_COST(until - t);
+        hs_advance();
+        if (!hs_have) { hs_counts[3]++; return SD_E_BUSY; }
+    }
+    uint32_t k = (hs_lba >> 16) - 1u, o = hs_lba & 0xFFFFu, sec = o & 0x8000u ? hs_n0[k] + (o & 0x7FFFu) : o, at = sec * 512u;
+    memset(buf, 0, 512);
+    if (at < fs[k].size) memcpy(buf, fs[k].d + at, fs[k].size - at < 512u ? fs[k].size - at : 512u);
+    hs_have--; hs_lba++; hs_left--;
+    hs_counts[1]++;
+    return 0;
+}
+static void sd_ahead_counts(uint32_t *c) { memcpy(c, hs_counts, sizeof hs_counts); }
+#endif
 #include "../firmware/src/rec_card.c"
 
 static int fails;
@@ -397,7 +471,7 @@ int main(void)
         uint32_t end = last_loud(y, FS * 7u, 64);
         printf("CARD RING:   never served: sound to %.1f ms, under %u, fades %d\n", end * 1000.0 / FS, rec_rings->under, fades(y, ref, end));
         check("never served: the head alone, then a fade (no step), an underrun counted", rec_rings->under >= 1u &&
-              end < FS / 20u && end > FS / 50u && fades(y, ref, end));
+              end < FS * (head_ms(0, 0) + 10u) / 1000u && end > FS / 50u && fades(y, ref, end));
         rcd_poll(now_ms);
         rcd_poll(now_ms + MOD3_RING_IDLE_MS + 1u);
         check("... its claim let go as it faded", rings_held() == 0u);
@@ -422,7 +496,7 @@ int main(void)
         trk_note_on(&trk[0], 60, 110);
         run(y, NB, 0);
         end = last_loud(y, FS * 7u, 64);
-        check("no ring free: the head alone, then a fade, an underrun counted", rec_rings->under >= 1u && end < FS / 20u &&
+        check("no ring free: the head alone, then a fade, an underrun counted", rec_rings->under >= 1u && end < FS * (head_ms(0, 0) + 10u) / 1000u &&
               fades(y, ref, end));
         rcd_poll(now_ms + MOD3_RING_IDLE_MS + 1u);
         rcd_poll(now_ms + 2u * MOD3_RING_IDLE_MS + 2u);

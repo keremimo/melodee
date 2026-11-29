@@ -28,10 +28,14 @@
 #define RCK_DIR "MELODEE/KITS"
 #define RCK_NAME 24u                             /* a card kit's name, its folder's (the 0 too); a longer one goes by
                                                   * its short name */
+#ifndef RCK_HEAD
 #define RCK_HEAD 1536u                           /* a pad's head in RAM, bytes: the record's header and 183 slices,
                                                   * >= 58 ms at the densest (44.1 kHz, 14 samples a slice): a 20 ms
                                                   * main-loop stall, the claim's answer and the card's first block */
+#endif
+#ifndef RCK_HEAD_MIN
 #define RCK_HEAD_MIN 768u                        /* .. the head when the RAM is short: >= 27 ms */
+#endif
 #define RCD_SLICES 512u                          /* slices a ring holds: 4 KB, ~160 ms at the densest; one per hit
                                                   * streaming, taken as its claim is answered, given back at its end */
 #define RCD_CHUNK 256u                           /* slices a ring is given at one read (2 KB: a card's ~3 ms to start a
@@ -42,17 +46,24 @@
 #define REC_CW 8192u                             /* a take's bytes past RCD_TH staged before they go to the card */
 #define RCD_TH 512u                              /* a take's first bytes kept in the stage (its header goes there last) */
 #ifdef FM1_IRQ_TARGET
+#define RCD_STAGE() melodee_dbg.stage          /* (the main loop's stage, main.c / ui_draw.c) */
+#else
+#define RCD_STAGE() 0u
+#endif
+#ifndef RCD_US
+#ifdef FM1_IRQ_TARGET
 #define RCD_US() fm1_micros()
 #else
 #define RCD_US() (fm1_ms * 1000u)
+#endif
 #endif
 _Static_assert(RCD_TH >= 128u && REC_CW >= 4096u, "a card take's stage");
 static uint32_t rcd_stage_n(void) { return RCD_TH + REC_CW; }
 
 /* a pad's file as runs of the card's sectors (rck_load, FatFs's fast seek map): read by the stream in SPI1's
  * interrupt (sd.c sd_app_*), no FatFs while a hit plays. nrun 0: the file in more pieces (read through FatFs) */
-#if defined(FM1_IRQ_TARGET) && SD_AHEAD_N
-#define RCD_STREAM 1
+#if (defined(FM1_IRQ_TARGET) && SD_AHEAD_N) || defined(RCD_HOST_STREAM)
+#define RCD_STREAM 1                             /* (RCD_HOST_STREAM: card_load_test.c's card) */
 #else
 #define RCD_STREAM 0                             /* (a host build: FatFs reads alone) */
 #endif
@@ -220,7 +231,9 @@ static void rck_drop(uint32_t c)
 static void rck_map(FIL *f, rck_run_t *u)
 {
     u->nrun = 0;
-#if RCD_STREAM
+#ifdef RCD_HOST_STREAM
+    rck_host_map(f, u->lba, u->n, &u->nrun);
+#elif RCD_STREAM
     DWORD tbl[2u + 2u * RCK_RUNS];
     FATFS *fs = f->obj.fs;
     tbl[0] = sizeof tbl / sizeof tbl[0];
@@ -494,7 +507,7 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
     r->ack = q;
 }
 #if RCD_STREAM
-#define RCD_WAIT_US 1500u                        /* a ring under half: a block waited for this long at most */
+#define RCD_WAIT_US 1500u                        /* the stream's next block waited for this long at most */
 #define RCD_FIRST_US 2000u                       /* a stream just opened: its first block waited for this long (the card
                                                   * answers in a ms or two), so a fresh hit isn't left a whole pass */
 /* ring k's next block from the card's stream (one open at a time, read ahead in SPI1's interrupt): 1 slices given,
@@ -526,9 +539,9 @@ static int rcd_stream(uint32_t k, uint32_t rem)
         rcd.staken = 0;
         wait = RCD_FIRST_US;
     }
-    if (wr - r->rd < (m + 1u) / 2u && wait < rem)   /* (a ring under half: the next block waited for, in the pass's
-                                                  * time left; a BUSY at once gave the pass up with the slots the
-                                                  * interrupt had, 4 blocks a main loop, short of four dense rings) */
+    if (wait < rem)                              /* (the stream's next block waited for, in the pass's time left: it
+                                                  * lands a block's time after the last, and a BUSY taken at once
+                                                  * moved the card to another ring, a restart a block, 2026-12-08) */
         wait = rem < RCD_WAIT_US ? rem : RCD_WAIT_US;
     uint32_t t0 = RCD_US();
     int rc = sd_app_next(rcd_blk, wait);
@@ -625,32 +638,47 @@ static void rcd_serve(uint32_t us, uint32_t now)
     uint32_t t0 = RCD_US();
     if (!card_ready())
         return;
-    uint8_t done = 0;                            /* (rings with nothing to do this service) */
-    while (RCD_US() - t0 <= us) {                /* one step at a time, the emptiest ring first (a claim to answer
-                                                  * before any) */
+    uint8_t done = 0, waited = 0;                /* (rings with nothing to do this service; the stream's ring had no
+                                                  * block in yet) */
+    while (RCD_US() - t0 <= us) {                /* one step at a time: the emptiest ring (a claim to answer first),
+                                                  * but the stream's ring kept on to 3/4 full or while nothing else is
+                                                  * needy (a switch costs the card a restart and the blocks read ahead),
+                                                  * unless another runs under a quarter while it holds more (all short:
+                                                  * kept, a switch a block helps none) */
         uint32_t best = MOD3_RING_N, bf = ~0u;
         for (uint32_t k = 0; k < MOD3_RING_N; k++) {
             const mod_ring_v3 *r = &rec_rings->r[k];
             if ((done >> k & 1u) || !r->req) continue;
-            uint32_t fill = r->req != r->ack ? 0u : r->wr - r->rd;   /* (a claim first: answering it reads nothing yet) */
+            uint32_t fill = r->req != r->ack ? 0u : r->wr - r->rd;
+#if RCD_STREAM
+            if (RCD_STREAM && rcd.run[k] && k + 1u != rcd.sk && fill > (r->mask + 1u) / 4u * 3u)
+                continue;                        /* (another ring's stream for less than a quarter: not worth the
+                                                  * card's restart yet; filled up in one go once it is) */
+#endif
             if (fill < bf) bf = fill, best = k;
         }
         if (best == MOD3_RING_N) break;
-#if RCD_STREAM
         const mod_ring_v3 *b = &rec_rings->r[best];
-        if (rcd.sk && best != rcd.sk - 1u && b->req == b->ack && !(done >> (rcd.sk - 1u) & 1u)) {   /* the stream's
-                                                  * ring kept on (a switch costs the card a restart), unless another
-                                                  * runs under a quarter, emptier, and the stream gave 4 blocks; a
-                                                  * claim is always answered first (its head runs out in ~27 ms) */
-            const mod_ring_v3 *c = &rec_rings->r[rcd.sk - 1u];
-            if (c->req && c->req == c->ack &&
-                !(bf < (b->mask + 1u) / 4u && bf < c->wr - c->rd && rcd.staken >= 4u))
-                best = rcd.sk - 1u;
+        uint32_t needy = b->req != b->ack || bf < (b->mask + 1u) / 2u;
+#if RCD_STREAM
+        uint32_t s = rcd.sk ? rcd.sk - 1u : MOD3_RING_N;
+        if (s < MOD3_RING_N && s != best && !(done >> s & 1u) && b->req == b->ack) {
+            const mod_ring_v3 *c = &rec_rings->r[s];
+            uint32_t sf = c->wr - c->rd, urgent = bf < (b->mask + 1u) / 4u && sf >= (c->mask + 1u) / 4u;
+            if (c->req && c->req == c->ack && !urgent && (sf < (c->mask + 1u) / 4u * 3u || !needy))
+                best = s, needy = 1u;
         }
+        if (waited && !needy)
+            break;                               /* (the stream's block on its way, no ring short: the next pass) */
 #endif
         uint32_t el = RCD_US() - t0;
         int g = rcd_ring(best, now, el < us ? us - el : 0u);
-        if (g == 2) break;                       /* (the card on its way: the interrupt reads on meanwhile) */
+        if (g == 2) {                            /* (its block on its way, the interrupt reading on: the others
+                                                  * meanwhile) */
+            done |= (uint8_t)(1u << best);
+            waited = 1;
+            continue;
+        }
         if (!g) done |= (uint8_t)(1u << best);
         fm1_wdt_feed();
     }
@@ -664,9 +692,9 @@ static void rcd_tick(void)
     uint32_t now = RCD_US(), want = (uint32_t)rcd_wants();
     if (rcd.claimed && rcd.svc_at && now - (rcd.svc_at & ~1u) > rcd.gap_max) {
         rcd.gap_max = now - (rcd.svc_at & ~1u);
-        rcd.gap_st = (uint32_t)rcd.st_at << 8 | melodee_dbg.stage;   /* (the main loop's stage at its ends) */
+        rcd.gap_st = (uint32_t)rcd.st_at << 8 | RCD_STAGE();   /* (the main loop's stage at its ends) */
     }
-    rcd.st_at = melodee_dbg.stage;
+    rcd.st_at = (uint8_t)RCD_STAGE();
     rcd.svc_at = rcd.claimed ? (now | 1u) : 0u;
     if (want && card_ready()) {
         lcd_sync();                              /* (the panel's band out: the bus the card's) */
