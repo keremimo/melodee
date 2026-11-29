@@ -437,22 +437,6 @@ static void rcd_lost(void)
     if (rcd.take) { rcd.take = 0; rcd.tn = 0; }
     rckl.gen = 0;
 }
-/* ring k's RAM: 2 x RCD_SLICES slices, halved down to RCD_CHUNK (2 KB) when short (rcd_alloc_data); 0 none (the hit fades at its head's end) */
-static uint32_t *rcd_buf(uint32_t k)
-{
-    if (!rcd.buf[k]) {
-        uint32_t n = 2u * RCD_SLICES;            /* (twice the slices first: a card busy 40 ms and more inside itself
-                                                  * is ridden out even by a hit played an octave up) */
-        void *p = rcd_alloc_data(RES_CARD_RING + k, n * 8u);
-        while (!p && n > RCD_CHUNK) p = rcd_alloc_data(RES_CARD_RING + k, (n /= 2u) * 8u);   /* (synths took the RAM:
-                                                  * a smaller ring, kept topped up, rather than no hit) */
-        if (!p) rcd.short_ram++;
-        else if (n < 2u * RCD_SLICES) rcd.shrunk++;
-        rcd.buf[k] = (uint32_t *)p;
-        rcd.slices[k] = (uint16_t)(p ? n : 0u);
-    }
-    return rcd.buf[k];
-}
 static void rcd_unbuf(uint32_t k)                /* (its claim gone: nothing reads it) */
 {
     if (!rcd.buf[k]) return;
@@ -461,6 +445,37 @@ static void rcd_unbuf(uint32_t k)                /* (its claim gone: nothing rea
     resource_release(RES_CARD_RING + k);
     UA_MEMORY_GUARD_ON();
     rcd.buf[k] = 0;
+}
+/* ring k's RAM for a file with need slices to come: a power of two that holds them all if it may (a short pad: read
+ * once, the card never behind it) up to 8 KB, a longer file's 4 KB, and no more than leaves RCD_CHUNK (2 KB) for every
+ * ring not streaming yet (sixteen hits beside the synths' RAM: 2026-12-08 8 KB each left the sixth
+ * hit none of the 47 KB free), halved down to RCD_CHUNK when short; 0 none (the hit fades at its head's end) */
+static uint32_t *rcd_buf(uint32_t k, uint32_t need)
+{
+    uint32_t idle = 0, cap = need <= 2u * RCD_SLICES ? 2u * RCD_SLICES : RCD_SLICES, n = 64u, room = 0;
+    rcd_unbuf(k);                                /* (the hit before's: sized afresh) */
+    for (uint32_t bank = 0; bank < RESOURCE_BANKS; bank++) {   /* (rings the arena's gaps hold, RCD_CHUNK each: its
+                                                  * free bytes in all say more than fit, 2026-12-08 3.7 KB free, no ring) */
+        if (bank == RESOURCE_CACHE_BANK && !RESOURCE_CACHE_AVAILABLE) continue;
+        for (uint32_t j = 0; j <= RES_COUNT; j++) {
+            uintptr_t at;
+            room += resource_gap(bank, j, RES_COUNT, &at) / (RCD_CHUNK * 8u);
+        }
+    }
+    for (uint32_t j = 0; j < MOD3_RING_N; j++) idle += j != k && !rcd.buf[j];
+    while (cap > RCD_CHUNK && cap / RCD_CHUNK + idle > room) cap >>= 1;
+    while (n < need && n < cap) n <<= 1;
+    if (!rcd.buf[k]) {
+        uint32_t want = n;
+        void *p = rcd_alloc_data(RES_CARD_RING + k, n * 8u);
+        while (!p && n > RCD_CHUNK) p = rcd_alloc_data(RES_CARD_RING + k, (n /= 2u) * 8u);   /* (synths took the RAM:
+                                                  * a smaller ring, kept topped up, rather than no hit) */
+        if (!p) rcd.short_ram++;
+        else if (n < want) rcd.shrunk++;
+        rcd.buf[k] = (uint32_t *)p;
+        rcd.slices[k] = (uint16_t)(p ? n : 0u);
+    }
+    return rcd.buf[k];
 }
 /* ring k's claim answered: its pad's file at the slice asked for (none: answered empty, the hit fades) */
 static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
@@ -476,9 +491,7 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
         return;                                  /* (claimed again meanwhile: the next pass) */
     rcd_close(k);
     r->wr = 0;
-    r->buf = rcd_buf(k);
-    r->mask = (r->buf ? rcd.slices[k] : RCD_SLICES) - 1u;
-    if (r->buf && REC_CARD_SLOT(s) && rck[c].on && !rck[c].missing) {
+    if (REC_CARD_SLOT(s) && rck[c].on && !rck[c].missing) {
         uint32_t t0 = RCD_US(), pad = s % MOD3_RPAD;
         FRESULT fr = FR_NO_FILE;
         if (rck[c].tpl && (rck[c].tpl_ok >> pad & 1u)) {  /* (as rck_load opened it: no folder walk) */
@@ -495,11 +508,16 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
             rcd.last_size = (uint32_t)f_size(&rcd.f[k]); rcd.last_from = from;
             if (size > from && f_lseek(&rcd.f[k], (FSIZE_t)from * 8u) == FR_OK) {
                 end = size - from;
+                r->buf = rcd_buf(k, end);        /* (sized by what the file still holds) */
+                r->mask = (r->buf ? rcd.slices[k] : RCD_SLICES) - 1u;
+            }
+            if (end && r->buf) {
                 rcd.req[k] = q;
                 rcd.run[k] = RCD_STREAM && rck[c].runs && rck[c].runs[pad].nrun ? &rck[c].runs[pad] : 0;
                 rcd.from[k] = from;
                 rcd.opens++;
             } else {
+                end = 0;
                 (void)f_close(&rcd.f[k]);
             }
         }
@@ -657,7 +675,7 @@ static void rcd_serve(uint32_t us, uint32_t now)
     uint32_t t0 = RCD_US();
     if (!card_ready())
         return;
-    uint8_t done = 0, waited = 0;                /* (rings with nothing to do this service; the stream's ring had no
+    uint32_t done = 0, waited = 0;               /* (rings with nothing to do this service; the stream's ring had no
                                                   * block in yet) */
     while (RCD_US() - t0 <= us) {                /* one step at a time: the emptiest ring (a claim to answer first),
                                                   * but the stream's ring kept on to 3/4 full or while nothing else is
@@ -684,7 +702,7 @@ static void rcd_serve(uint32_t us, uint32_t now)
         if (s < MOD3_RING_N && s != best && !(done >> s & 1u) && b->req == b->ack) {
             const mod_ring_v3 *c = &rec_rings->r[s];
             uint32_t sf = c->wr - c->rd, urgent = bf < (b->mask + 1u) / 4u && sf >= (c->mask + 1u) / 4u;
-            if (c->req && c->req == c->ack && !urgent && (sf < (c->mask + 1u) / 4u * 3u || !needy))
+            if (c->req && c->req == c->ack && !urgent && (sf + 64u <= c->mask + 1u || !needy))
                 best = s, needy = 1u;
         }
         if (waited && !needy)
@@ -694,11 +712,11 @@ static void rcd_serve(uint32_t us, uint32_t now)
         int g = rcd_ring(best, now, el < us ? us - el : 0u);
         if (g == 2) {                            /* (its block on its way, the interrupt reading on: the others
                                                   * meanwhile) */
-            done |= (uint8_t)(1u << best);
+            done |= 1u << best;
             waited = 1;
             continue;
         }
-        if (!g) done |= (uint8_t)(1u << best);
+        if (!g) done |= 1u << best;
         fm1_wdt_feed();
     }
     rcd.svc_n++;
@@ -730,7 +748,7 @@ static void rcd_watch(uint32_t now)
     (void)mf; (void)mk;
     e[3] = why;                                  /* (the synth's: drum_real.c drk_why) */
     e[4] = ((rcd.fails - rcd.log_fails) & 0xFFu) | ((rcd.busy - rcd.log_busy) & 0xFFu) << 8 |
-           (age > 0xFFu ? 0xFFu : age) << 16 | (uint32_t)rcd.sk << 24 | (wk < MOD3_RING_N && rcd.run[wk] ? 1u : 0u) << 28;
+           (age > 0xFFu ? 0xFFu : age) << 16 | ((uint32_t)rcd.sk & 15u) << 24 | (wk < MOD3_RING_N && rcd.run[wk] ? 1u : 0u) << 28;
     rcd.log_under = u;
     rcd.log_fails = rcd.fails;
     rcd.log_busy = rcd.busy;

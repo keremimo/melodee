@@ -21,7 +21,7 @@
                                             * IN endpoint went silent on one FM-1 within minutes of a start, 3 starts of
                                             * 3, until a power cycle; at 4: none in 2 starts (2026-11-19). Why the
                                             * preemption does it is not known */
-#define SDA_HUNT 16u                       /* bytes a hunt: ~7 us at 20 MHz between interrupts while the card waits */
+#define SDA_HUNT 64u                       /* bytes a hunt: ~43 us at 12 MHz between interrupts while the card waits */
 #define SDA_STEP (2000u * SD_TICKS_PER_US)   /* the most one hunt's step counts as the card's silence */
 #define SDA_TAIL 520u                      /* 514 + rounding, a multiple of 4 */
 enum { SDA_OFF, SDA_HUNTING, SDA_DATA, SDA_FULL, SDA_ERR };

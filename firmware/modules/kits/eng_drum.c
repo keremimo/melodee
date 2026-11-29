@@ -345,12 +345,45 @@ static void drum_render_into(track_t *t,voice_t *v,int32_t *out,uint32_t n,const
     }
 }
 
-static void drum_render(track_t *t,voice_t *v,int32_t *out,uint32_t n,const vmod_t *m)
-{ drum_render_into(t,v,out,n,m,&dr_scratch,t->p); }
 static void drum_render_p(track_t *t,voice_t *v,int32_t *out,uint32_t n,const vmod_t *m,const int16_t *p)
 { dr_scratch_t scratch; drum_render_into(t,v,out,n,m,&scratch,p); }   /* (CPU1: voice.c engine_batch_kernel) */
-/* the kit's cost on CPU1: the 909 its own, KIT SID the SID's, KIT FM FM6's, the others the 808's */
-static int32_t drum_batch(const track_t *t) { return drum_issid(t) ? AP_SID : drum_is909(t) ? AP_909 : drum_isfm(t) ? AP_FM6 : AP_808; }
+#if MELODEE_USER_KITS
+/* a SAMPLER voice in the mixer's pass, queued here (drum_batch: not by voice.c): the pads' voice as its channels over
+ * both CPUs (drum_real.c drk_batch), a Keys voice or a pads' voice it could not split as voice.c queues a voice */
+typedef struct {
+    track_t *track; voice_t *voice; vmod_t modulation; uint32_t n;
+    int16_t engine_params[8], lane_params[NLANE];
+} drum_user_job_t;
+_Static_assert(sizeof(drum_user_job_t) <= AUDIO_BATCH_BYTES, "the SAMPLER voice's job descriptor");
+static void drum_user_kernel(const void *data, int32_t *pcm)
+{
+    const drum_user_job_t *j = data;
+    int16_t params[P_COUNT];
+    for (uint32_t k = 0; k < 8u; k++) params[P_E0 + k] = j->engine_params[k];
+    for (uint32_t k = 0; k < NLANE; k++) params[P_LN0 + k] = j->lane_params[k];
+    drum_render_p(j->track, j->voice, pcm, j->n, &j->modulation, params);
+}
+static __attribute__((noinline)) void drum_user_queue(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
+{
+    drum_user_job_t j;
+    if (v->s[2] == t->p[P_E0] && !v->s[1] && drk_batch(t, n, m))
+        return;
+    j.track = t; j.voice = v; j.modulation = *m; j.n = n;
+    for (uint32_t k = 0; k < 8u; k++) j.engine_params[k] = t->p[P_E0 + k];
+    for (uint32_t k = 0; k < NLANE; k++) j.lane_params[k] = t->p[P_LN0 + k];
+    audio_batch_push(drum_user_kernel, &j, sizeof j, out, n, AP_808);
+}
+#endif
+static void drum_render(track_t *t,voice_t *v,int32_t *out,uint32_t n,const vmod_t *m)
+{
+#if MELODEE_USER_KITS
+    if (audio_batch_active && drum_isuser(t)) { drum_user_queue(t, v, out, n, m); return; }
+#endif
+    drum_render_into(t,v,out,n,m,&dr_scratch,t->p);
+}
+/* the kit's cost on CPU1: the 909 its own, KIT SID the SID's, KIT FM FM6's, the others the 808's; SAMPLER queues its
+ * own jobs (drum_render), so voice.c renders it in the mixer's pass */
+static int32_t drum_batch(const track_t *t) { return drum_isuser(t) ? -1 : drum_issid(t) ? AP_SID : drum_is909(t) ? AP_909 : drum_isfm(t) ? AP_FM6 : AP_808; }
 static uint32_t drum_state(const track_t *t) { return t || DRUM_ONLY ? drum_bytes(t) : sizeof(drum909_part_t); }   /* (0: the most a kit takes) */
 
 /* the GM drum map, the first C (key 7) is the kick (C2, 36); a user kit: its white keys (drum_user_key) */
@@ -462,6 +495,6 @@ KIT_ENGINE(ENG_KITCR, "CR78", DK_CR78, DK_CR78, KITCR_PRESETS, KITCR_N, )
 KIT_ENGINE(ENG_KITFM, "FM KIT", DK_FM, DK_FM, KITFM_PRESETS, KITFM_N, )
 #endif
 #if MELODEE_USER_KITS && (!DRUM_ONLY || DRUM_ONLY == DK_USER0)
-KIT_ENGINE(ENG_SAMPLER, "SAMPLER", DK_USER0, DK_KIT_MAX, SAMPLER_PRESETS, SAMPLER_N, KIT_RECS)
+KIT_ENGINE(ENG_SAMPLER, "SAMPLER", DK_USER0, DK_KIT_MAX, SAMPLER_PRESETS, SAMPLER_N, KIT_RECS .post = drk_post)
 #endif
 #undef KIT_ENGINE

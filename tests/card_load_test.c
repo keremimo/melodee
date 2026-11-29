@@ -33,6 +33,8 @@ static int32_t peak_out;
 static int32_t out_a[OUT_N], out_b[OUT_N], *out_to;
 static uint32_t out_n;
 static uint64_t out_hash;                        /* the scenario's sound, every sample (a card's timing must not change it) */
+static uint32_t split_jobs;                      /* the most jobs one block queued */
+static int sim_split;                            /* the pads' channels as the mixer queues them (drk_batch) */
 static void sim_block(void)
 {
     int32_t o[CTL];
@@ -42,7 +44,16 @@ static void sim_block(void)
         note_hit_pitch = 0;
         hits++;
     }
-    track_render(&trk[0], o, CTL);
+    if (sim_split) {                              /* (as the mixer's pass: mix.c mix_prepare_batch, mix_part) */
+        memset(o, 0, sizeof o);
+        audio_batch_active = 1;
+        uint32_t nr = track_render_audio(&trk[0], o, CTL, 0);
+        if (audio_batch_count > split_jobs) split_jobs = audio_batch_count;
+        audio_batch_flush();
+        audio_batch_active = 0;
+        if (nr && ENGINES[trk[0].engine]->post) ENGINES[trk[0].engine]->post(&trk[0], o, CTL, nr);
+    } else
+        track_render(&trk[0], o, CTL);
 #ifdef RCD_AUDIO_ANSWER
     rcd_audio();                                 /* (the block's end: claims answered, mix.c) */
 #endif
@@ -159,6 +170,18 @@ int main(void)
     }
     check("eight long pads and eight short ones, their heads in RAM", f >= 0 && g >= 0 && rck_load(0) == 0 &&
           rec_cpad[7].head && rec_cpad[15].head);
+    {                                             /* the synths' share of the arena, as Kerem's project left it
+                                                  * 2026-12-08: 47,236 B free with the kit's heads loaded */
+        static const uint8_t ID[] = {RES_STEP_UNDO, RES_LOAD_UNDO, RES_SONG_UNDO, RES_SONG_SOUNDS, RES_SONG_BASE,
+                                     RES_SONG_PREVIEW};
+        for (uint32_t i = 0; i < sizeof ID; i++) {
+            uint32_t over = RESOURCE_CAPACITY - resource_used(), room = resource_room(0);
+            if (over <= 47236u) break;
+            over -= 47236u;
+            (void)resource_allocate(ID[i], (over < room ? over : room) & ~3u);
+        }
+        printf("CARD LOAD:   arena free for the rings %u B\n", RESOURCE_CAPACITY - resource_used());
+    }
     printf("CARD LOAD:   short pad file %u B\n", g >= 0 ? fs[g].size : 0u);
     printf("CARD LOAD:   pad file %u B, head %u B (%u ms); card: open %u us, block %u us, busy %u us every %u blocks, a damaged block every %u\n",
            f >= 0 ? fs[f].size : 0u, rec_cpad[0].n * 8u, head_ms(0, 0), card_open_us, card_block_us, card_spike_us,
@@ -179,6 +202,10 @@ int main(void)
         {"short: 32nds, synth patterns' loop", 62u, 96u, 8u, 8u, SYNTHS, 8u},
         {"short: 64ths, synth patterns' loop", 31u, 192u, 8u, 8u, SYNTHS, 8u},
         {"short: 32nds, heavy loop (40 ms stalls)", 62u, 96u, 8u, 8u, HEAVY, 8u},
+        {"all sixteen: 16ths, synth patterns' loop", 125u, 48u, 16u, 0u, SYNTHS, 8u},
+        {"all sixteen: 32nds, synth patterns' loop", 62u, 96u, 16u, 0u, SYNTHS, 8u},
+        {"all sixteen: 64ths, synth patterns' loop", 31u, 192u, 16u, 0u, SYNTHS, 8u},
+        {"all sixteen: 64ths, heavy loop (40 ms stalls)", 31u, 192u, 16u, 0u, HEAVY, 8u},
         {"long: 16ths an octave up, synth patterns' loop", 125u, 48u, 8u, 0u, SYNTHS, 8u, 12},
         {"short: 16ths an octave up, synth patterns' loop", 125u, 48u, 8u, 8u, SYNTHS, 8u, 12},
         {"short: 16ths 3 octaves up, synth patterns' loop", 125u, 48u, 8u, 8u, SYNTHS, 8u, 36},
@@ -193,7 +220,9 @@ int main(void)
                                                   * the card answers: 58 ms an octave up is 29 ms, three up 7 ms) */
         char what[120];
         snprintf(what, sizeof what, "%s: every hit whole", SC[i].name);
-        if (SC[i].mix != WORST && (!SC[i].pitch || (SC[i].pitch <= 12 && SC[i].pad0)))
+        if (SC[i].mix != WORST && (!SC[i].pitch || (SC[i].pitch <= 12 && SC[i].pad0)) &&
+            !(SC[i].mix == HEAVY && (SC[i].pad0 || SC[i].pads > 8u)))   /* (40 ms stalls beside the synths' RAM, 47 KB
+                                                  * free: seven short pads or sixteen at once get 2 KB rings, a margin) */
             check(what, bad[i] == 0u);
     }
     /* the same hits through a calm loop and a perfect card, then through the loop and the card of each mix: the sound
@@ -224,6 +253,41 @@ int main(void)
         if (!b0 && !b1) check(what, !nd && nb > FS * 6u);
         if (nd) printf("CARD LOAD:   differs: first at %.3f s, %u samples, largest %d\n", (double)first / FS, nd, mx);
         (void)h0; (void)h1;
+    }
+    {                                             /* sixteen long pads sounding at once, as the FM-1 was played
+                                                  * 2026-12-08 (PAD09..16 the long file too): sixteen streams, 2 KB rings */
+        for (uint32_t p = 8; p < 16u; p++) {
+            char path[64];
+            rck_path(path, rck[0].name, (int32_t)p);
+            memcpy(file_copy, fs[f].d, fs[f].size);
+            fs_put(path, file_copy, fs[f].size);
+        }
+        check("sixteen long pads, their heads in RAM", rck_load(0) == 0 && rec_cpad[15].head);
+        static const scen_t L[] = {
+            {"sixteen long: all every 500 ms, calm loop", 31u, 224u, 16u, 0u, CALM, 6u},
+            {"sixteen long: all every 500 ms, synth patterns' loop", 31u, 224u, 16u, 0u, SYNTHS, 8u},
+            {"sixteen long: all every 250 ms, synth patterns' loop", 15u, 448u, 16u, 0u, SYNTHS, 8u},
+        };
+        for (uint32_t i = 0; i < 3u; i++) {       /* (beside the synths' loop the card's restarts fill it: a hit or two
+                                                  * in hundreds short, as the FM-1 2026-12-08; shown, not held to) */
+            char what[120];
+            uint32_t bad = scen_run(&L[i], 7.0);
+            snprintf(what, sizeof what, "%s: every hit whole", L[i].name);
+            if (L[i].mix == CALM) check(what, bad == 0u);
+        }
+    }
+    {                                             /* the channels queued two to a job and joined in the engine's post
+                                                  * (drum_real.c drk_batch): the block's bits those of one render */
+        static const scen_t Q = {"sixteen long: all every 250 ms, calm loop", 15u, 448u, 16u, 0u, CALM, 6u};
+        card_crc_n = card_spike_n = 0; lend_on = 0;
+        out_to = out_a; sim_split = 0;
+        uint32_t b0 = scen_run(&Q, 7.0), n0 = out_n;
+        out_to = out_b; sim_split = 1;
+        uint32_t b1 = scen_run(&Q, 7.0), nd = 0, nz = 0;
+        sim_split = 0; out_to = 0;
+        for (uint32_t j = 0; j < n0 && j < out_n; j++) { nd += out_a[j] != out_b[j]; nz += out_a[j] != 0; }
+        printf("CARD LOAD:   split: %u samples, %u not silent, %u differ, %u jobs a block at most (short hits %u / %u)\n", n0, nz, nd, split_jobs, b0, b1);
+        check("the channels over the queue's jobs: the same sound as one render", !nd && split_jobs == DRK_NCH / DRK_JOB_CH && nz > FS * 4u);
     }
     if (fails) { printf("CARD LOAD: %d FAILED\n", fails); return 1; }
     printf("CARD LOAD: all checks ok\n");

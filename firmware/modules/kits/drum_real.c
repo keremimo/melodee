@@ -24,7 +24,7 @@
  * while the key is held (the predictor restored at the loop's slice, the seam's step eased out over ~1.5 ms), then on
  * to the trim's end. A card kit's key holds two rings while it loops past its head: the one it reads, the next pass's
  * from the loop's start (claimed in amp, on the audio's own core); none free, the pass plays on through the loop's end. */
-#define DRK_NCH 8u                               /* hits at once; Keys: its voices (drum_cap: DV_NLANE) */
+#define DRK_NCH 16u                              /* hits at once; Keys: its voices (drum_cap: DV_NLANE) */
 #define DRK_RING DR_MS(15)                       /* a drum struck again: the old hit's fade */
 #define DRK_CHOKE 128                            /* a choked open hat, a recorded hit's end */
 #define DRK_ATT 28672                            /* SNAP's envelope, per block (Q15): ~5 ms */
@@ -80,6 +80,12 @@ struct drk_part {                                /* (drk_part_t: eng_drum.c) */
     int32_t nst;
     uint32_t gen;                                /* drk_user_gen when the part took its pads */
     uint8_t ready, kit, any;
+    uint8_t split;                               /* this block's channels went out as CPU jobs (drk_batch): their sum
+                                                  * in y, the output stage in drk_post */
+    int16_t drv;                                 /* .. DRV as the block's voice had it */
+    uint32_t sn;                                 /* .. its samples */
+    vmod_t sm;                                   /* .. its modulation */
+    int32_t y[CTL];
 };
 _Static_assert(((sizeof(drk_part_t) + 3u) & ~3u) != ((sizeof(dlk_part_t) + 3u) & ~3u) &&
                ((sizeof(drk_part_t) + 3u) & ~3u) != ((sizeof(drum909_part_t) + 3u) & ~3u) &&
@@ -701,7 +707,7 @@ static void drk_why(const drk_ch_t *c)
     uint32_t ans = r && r->ack == c->req, past = ans ? r->wr - c->rpos : 0xFFFu, left = (c->n - c->idx) >> 4;
     if (!R)
         return;
-    R->rsv = (uint32_t)c->ring | (past > 0xFFFu ? 0xFFFu : past) << 4 | (uint32_t)(ans && r->wr >= r->end) << 16 |
+    R->rsv = ((uint32_t)c->ring & 15u) | (past > 0xFFFu ? 0xFFFu : past) << 4 | (uint32_t)(ans && r->wr >= r->end) << 16 |
              (uint32_t)c->inring << 17 | ans << 18 | (left > 0xFFFu ? 0xFFFu : left) << 20;
 }
 /* a channel whose first slice is still on its way (a card trim past the head): 1 silent this block. Once its ring is
@@ -724,14 +730,19 @@ static int drk_wait(drk_ch_t *c)
     return 1;
 }
 
-/* the kit, one block: each channel at its level, steps easing out, then the lane kits' output stage */
-static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint32_t n, const vmod_t *m, const int16_t *p)
+/* s * f / flen (a fade's step: 0 <= f <= flen, flen DRK_RING or DRK_CHOKE), to the bit, by the CPU's 32-bit divider:
+ * s = a * flen + b, so a * f + b * f / flen (b s's sign, b * f under flen * flen). The 64-bit quotient is a routine
+ * here, a sample of every fading channel: sixteen pads struck again at once, 1.7 ms of a 2.9 ms half (2026-12-08) */
+static inline __attribute__((always_inline)) int32_t drk_fade(int32_t s, int32_t f, int32_t flen)
 {
-    drk_part_t *K = drk_part(trk_ix(t) % NPART);
-    int32_t y[CTL] = {0}, x[CTL];
-    if (!drk_live(K, p))
-        return;
-    for (uint32_t k = 0; k < DRK_NCH; k++) {
+    int32_t a = s / flen, b = s - a * flen;
+    return a * f + b * f / flen;
+}
+/* channels k0..k1 of the kit, one block, each at its level, summed onto y (p: the lanes' levels alone are read) */
+static __attribute__((noinline)) void drk_mix(drk_part_t *K, uint32_t k0, uint32_t k1, int32_t *y, uint32_t n, const int16_t *p)
+{
+    int32_t x[CTL];
+    for (uint32_t k = k0; k < k1; k++) {
         drk_ch_t *c = &K->ch[k];
         int32_t s = 0, dried = 0;
         if (c->key)                              /* (a key's: its voice renders it, drk_key_render) */
@@ -764,7 +775,7 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
             for (uint32_t i = 0; i < n; i++) {
                 s = (int32_t)(((int64_t)x[i] * (a0 + (((a1 - a0) * (int32_t)i) >> CTL_LOG2)) * c->tg) >> 25);
                 if (c->fade)
-                    s = c->fade > (int32_t)i ? (int32_t)(((int64_t)s * (c->fade - (int32_t)i)) / c->flen) : 0;
+                    s = c->fade > (int32_t)i ? drk_fade(s, c->fade - (int32_t)i, c->flen) : 0;
                 y[i] += s;
             }
             c->t += n;
@@ -793,7 +804,92 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
             drk_unring(c);
         c->last = c->on ? s : 0;
     }
+}
+/* the kit, one block: each channel at its level, steps easing out, then the lane kits' output stage */
+static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint32_t n, const vmod_t *m, const int16_t *p)
+{
+    drk_part_t *K = drk_part(trk_ix(t) % NPART);
+    int32_t y[CTL] = {0};
+    if (!drk_live(K, p))
+        return;
+    drk_mix(K, 0, DRK_NCH, y, n, p);
     dlk_out(y, out, n, m, p);
+}
+
+/* ---- the kit's channels over both CPUs (the mixer's queue, audio_batch.h). One job for all sixteen ran on one CPU:
+ * 1.66 ms of a 2.9 ms half with every channel sounding, the other CPU idle (2026-12-08). Here the channels go out two
+ * to a job, each job's sum merged into the part's y by the queue (whole-number sums: any order, the same bits), and
+ * the output stage, which is not linear, runs once on the sum in drk_post, after the queue's flush: the block's bits
+ * are those of drk_render. A channel is one job's alone; the kit's tables are only read. The rings' underrun counters
+ * (diagnostics) are added to from both CPUs unguarded: a count may be lost, never a sample ---- */
+#define DRK_JOB_CH 2u                            /* channels a job */
+#define DRK_JOB_COST 800u                        /* a sounding channel's block in the queue's units (~26 us; FM6's voice
+                                                  * 1250, ~40 us) */
+typedef struct {
+    drk_part_t *K;
+    uint32_t k0, k1, n;
+    int16_t ln[DV_NLANE];
+} drk_job_t;
+_Static_assert(sizeof(drk_job_t) <= AUDIO_BATCH_BYTES, "the channels' job descriptor");
+static void drk_job_kernel(const void *data, int32_t *pcm)
+{
+    const drk_job_t *j = data;
+    int16_t params[P_COUNT];
+    for (uint32_t k = 0; k < DV_NLANE; k++)
+        params[P_LN0 + k] = j->ln[k];
+    drk_mix(j->K, j->k0, j->k1, pcm, j->n, params);
+}
+/* the pads' voice's block from the mixer's pass (audio_batch_active): 1 its channels are queued, 0 not (the caller
+ * renders it whole) */
+static int drk_batch(track_t *t, uint32_t n, const vmod_t *m)
+{
+    drk_part_t *K = drk_part(trk_ix(t) % NPART);
+    const int16_t *p = t->p;
+    drk_job_t job;
+    if (!drk_live(K, p) || p[P_SPRD] > 0)        /* (SPREAD: the voice's block goes to a side's buffer, not the part's) */
+        return 0;
+    if (n > CTL)
+        n = CTL;
+    for (uint32_t i = 0; i < n; i++)
+        K->y[i] = 0;
+    K->sm = *m;
+    K->drv = p[P_E7];
+    K->sn = n;
+    K->split = 1;
+    job.K = K;
+    job.n = n;
+    for (uint32_t k = 0; k < DV_NLANE; k++)
+        job.ln[k] = p[P_LN0 + k];
+    for (uint32_t k0 = 0; k0 < DRK_NCH; k0 += DRK_JOB_CH) {
+        uint32_t live = 0;
+        for (uint32_t k = k0; k < k0 + DRK_JOB_CH; k++) {
+            drk_ch_t *c = &K->ch[k];
+            if (c->key)
+                continue;
+            if (c->on || c->ease)
+                live++;
+            else if (c->ring)
+                drk_unring(c);
+        }
+        if (!live)
+            continue;
+        job.k0 = k0;
+        job.k1 = k0 + DRK_JOB_CH;
+        audio_batch_push_cost(drk_job_kernel, &job, sizeof job, K->y, n, AP_808, live * DRK_JOB_COST);
+    }
+    return 1;
+}
+/* the part's block after its voices and the queue's flush: the queued channels' sum through the output stage */
+static void drk_post(track_t *t, int32_t *out, uint32_t n, uint32_t nr)
+{
+    drk_part_t *K = drk_part(trk_ix(t) % NPART);
+    int16_t params[P_COUNT];
+    (void)n; (void)nr;
+    if (!K || !K->ready || !K->split)
+        return;
+    K->split = 0;
+    params[P_E7] = K->drv;                       /* (all dlk_out reads) */
+    dlk_out(K->y, out, K->sn, &K->sm, params);
 }
 
 /* ---- Keys: a key on its voice's channel ---- */
@@ -948,7 +1044,7 @@ static __attribute__((noinline)) void drk_key_render(track_t *t, voice_t *v, int
         for (uint32_t k = 0; k < n; k++) {
             s = (int32_t)(((int64_t)x[k] * (a0 + (((a1 - a0) * (int32_t)k) >> CTL_LOG2)) * c->tg) >> 25);
             if (c->fade)
-                s = c->fade > (int32_t)k ? (int32_t)(((int64_t)s * (c->fade - (int32_t)k)) / c->flen) : 0;
+                s = c->fade > (int32_t)k ? drk_fade(s, c->fade - (int32_t)k, c->flen) : 0;
             y[k] += s;
         }
         c->t += n;
