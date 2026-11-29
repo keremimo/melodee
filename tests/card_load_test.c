@@ -26,13 +26,16 @@ static uint32_t card_open_us = 1200u, card_block_us = 400u, card_spike_n = 300u,
 
 static uint64_t blk_at;                          /* the next audio block's time, us * FS (exact) */
 static uint32_t blocks, hit_every, hit_n, hit_pads, hit_pad0, hits;
+static int32_t hit_pitch;
 static uint32_t und[7], under_seen, sim_depth;
 static int32_t peak_out;
 static void sim_block(void)
 {
     int32_t o[CTL];
     if (hit_every && blocks % hit_every == 0u && hits < hit_n) {   /* (the sequencer: in the audio's time) */
+        note_hit_pitch = hit_pitch;               /* (a step's pitch, seq.c) */
         trk_note_on(&trk[0], (uint8_t)(60u + hit_pad0 + hits % hit_pads), 110);
+        note_hit_pitch = 0;
         hits++;
     }
     track_render(&trk[0], o, CTL);
@@ -79,6 +82,7 @@ typedef struct {
     uint32_t every_ms, n, pads, pad0;            /* a hit every_ms apart, n of them, cycling pads pad0.. */
     const uint16_t *mix;                         /* the main loop's stalls, ms (drawn evenly) */
     uint32_t nmix;
+    int32_t pitch;                               /* the hits' pitch, semitones */
 } scen_t;
 static uint32_t scen_run(const scen_t *S, double secs)
 {
@@ -95,6 +99,7 @@ static uint32_t scen_run(const scen_t *S, double secs)
     hit_n = S->n;
     hit_pads = S->pads;
     hit_pad0 = S->pad0;
+    hit_pitch = S->pitch;
     stall_max = 0;
     peak_out = 0;
     uint32_t end = sim_us + (uint32_t)(secs * 1e6), st0 = rcd.streamed, sw0 = rcd.switches, op0 = rcd.opens,
@@ -130,7 +135,9 @@ int main(void)
         memcpy(file_copy, fs[f].d, fs[f].size);
         fs_put(path, file_copy, fs[f].size);
     }
-    uint32_t ns = steady(src, FS * 4u / 10u, 0.8f);   /* (eight short ones, PAD09..16: 0.4 s, ~10 KB, the FM-1's) */
+    uint32_t ns = steady(src, FS * 4u / 10u, 0.8f);   /* (eight short ones, PAD09..16: 0.4 s, ~10 KB, the FM-1's: a
+                                                  * drum's, dying away to a quiet tail the codec takes in sparse slices) */
+    for (uint32_t i = 0; i < ns; i++) src[i] = i > ns - FS / 25u ? 0 : (int16_t)(src[i] * expf(-(float)i / (FS * 0.06f)));   /* (its last 40 ms silent) */
     kit_on(8);
     check("a 0.4 s pad taken onto the card (PAD09)", take(8, 8, src, ns, &room) == MOD3_TK_KEPT);
     int g = pad_file(0, 8);
@@ -162,17 +169,22 @@ int main(void)
         {"short: 32nds, synth patterns' loop", 62u, 96u, 8u, 8u, SYNTHS, 8u},
         {"short: 64ths, synth patterns' loop", 31u, 192u, 8u, 8u, SYNTHS, 8u},
         {"short: 32nds, heavy loop (40 ms stalls)", 62u, 96u, 8u, 8u, HEAVY, 8u},
+        {"long: 16ths an octave up, synth patterns' loop", 125u, 48u, 8u, 0u, SYNTHS, 8u, 12},
+        {"short: 16ths an octave up, synth patterns' loop", 125u, 48u, 8u, 8u, SYNTHS, 8u, 12},
+        {"short: 16ths 3 octaves up, synth patterns' loop", 125u, 48u, 8u, 8u, SYNTHS, 8u, 36},
         {"long: 16ths, 50 ms stalls", 125u, 48u, 8u, 0u, WORST, 6u},
         {"short: 32nds, 50 ms stalls", 62u, 96u, 8u, 8u, WORST, 6u},
     };
     const uint32_t NS = sizeof SC / sizeof SC[0];
-    uint32_t bad[16];
+    uint32_t bad[24];
     for (uint32_t i = 0; i < NS; i++) bad[i] = scen_run(&SC[i], 7.0);
-    for (uint32_t i = 0; i < NS; i++) {           /* (50 ms stalls: the margin, shown, not held to: the FM-1's longest
-                                                  * now is 20 ms) */
+    for (uint32_t i = 0; i < NS; i++) {           /* (the margins, shown, not held to: 50 ms stalls, the FM-1's longest
+                                                  * now being 20 ms; long pads pitched up, whose head goes by faster than
+                                                  * the card answers: 58 ms an octave up is 29 ms, three up 7 ms) */
         char what[120];
         snprintf(what, sizeof what, "%s: every hit whole", SC[i].name);
-        if (SC[i].mix != WORST) check(what, bad[i] == 0u);
+        if (SC[i].mix != WORST && (!SC[i].pitch || (SC[i].pitch <= 12 && SC[i].pad0)))
+            check(what, bad[i] == 0u);
     }
     if (fails) { printf("CARD LOAD: %d FAILED\n", fails); return 1; }
     printf("CARD LOAD: all checks ok\n");

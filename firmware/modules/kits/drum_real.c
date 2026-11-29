@@ -677,6 +677,11 @@ static int drk_low(const drk_ch_t *c, uint32_t n)
     uint32_t ahead, need = (((n + DRK_CHOKE) * (c->inc >> 4)) >> 12) + 4u;
     if (c->sec + 1u < c->nsec || c->idx >= c->n)
         return 0;
+    if (r && r->ack == c->req && r->wr >= r->end)   /* (the whole file in: nothing the card could be behind on, its
+                                                  * end the take's own; the slices left were counted at the densest,
+                                                  * so a sparse tail looked short: every hit faded ~5 ms early and
+                                                  * counted, 2026-12-08) */
+        return 0;
     ahead = (uint32_t)(c->end - c->src) / 2u;
     if (c->sec < c->nsec && c->src < DRK_SEC(c->list[c->sec]) + 2u * DRK_RUN0)
         ahead += DRK_SECSLICES - DRK_RUN0;       /* (the run past the guard to come) */
