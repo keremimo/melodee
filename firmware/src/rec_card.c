@@ -53,6 +53,7 @@ static struct {
     uint32_t req[MOD3_RING_N], from[MOD3_RING_N], seen[MOD3_RING_N], at[MOD3_RING_N];   /* the claim each file
                                                   * serves, its first slice; rd as last seen, since when */
     uint32_t *buf[MOD3_RING_N];                  /* each ring's RAM (RES_CARD_RING + k) while it is claimed */
+    uint16_t slices[MOD3_RING_N];                /* .. its slices (rcd_buf) */
     uint32_t tpos, tn, tslot;                    /* the take's file: written up to tpos, tn bytes waiting; its pad */
     uint8_t *stage;                              /* .. its stage (Record kit's: RCD_TH, then REC_CW) */
     uint32_t svc_at, gap_max, svc_n, svc_us;     /* the last service (us; 0 none claimed), the longest wait between
@@ -351,13 +352,17 @@ static void rcd_lost(void)
     if (rcd.take) { rcd.take = 0; rcd.tn = 0; }
     rckl.gen = 0;
 }
-/* ring k's RAM: RCD_SLICES slices (rcd_alloc_data); 0 none (the hit fades at its head's end) */
+/* ring k's RAM: 2 x RCD_SLICES slices, RCD_SLICES when short (rcd_alloc_data); 0 none (the hit fades at its head's end) */
 static uint32_t *rcd_buf(uint32_t k)
 {
     if (!rcd.buf[k]) {
-        void *p = rcd_alloc_data(RES_CARD_RING + k, RCD_SLICES * 8u);
+        uint32_t n = 2u * RCD_SLICES;            /* (twice the slices first: a card busy 40 ms and more inside itself
+                                                  * is ridden out even by a hit played an octave up) */
+        void *p = rcd_alloc_data(RES_CARD_RING + k, n * 8u);
+        if (!p) p = rcd_alloc_data(RES_CARD_RING + k, (n = RCD_SLICES) * 8u);
         if (!p) rcd.short_ram++;
         rcd.buf[k] = (uint32_t *)p;
+        rcd.slices[k] = (uint16_t)(p ? n : 0u);
     }
     return rcd.buf[k];
 }
@@ -384,8 +389,8 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
         return;                                  /* (claimed again meanwhile: the next pass) */
     rcd_close(k);
     r->wr = 0;
-    r->mask = RCD_SLICES - 1u;
     r->buf = rcd_buf(k);
+    r->mask = (r->buf ? rcd.slices[k] : RCD_SLICES) - 1u;
     if (r->buf && REC_CARD_SLOT(s) && rck[c].on && !rck[c].missing) {
         uint32_t t0 = RCD_US(), pad = s % MOD3_RPAD;
         FRESULT fr = FR_NO_FILE;
