@@ -35,8 +35,10 @@ with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
                         print(json.dumps({'at_ms': t, 'causes': {'pad_mid': ch & 15, 'key_mid': ch >> 4 & 15, 'dry': ch >> 8 & 15,
                                           'pad_head': ch >> 16 & 15, 'key_head': ch >> 20 & 15, 'first_wait': ch >> 24 & 15},
                                           'since_service_ms': a & 0xFFFF, 'stage': a >> 16 & 255, 'rings': a >> 24,
-                                          'emptiest_fill': b & 0xFFFF, 'emptiest': b >> 16 & 15, 'stream_ring': (b >> 20 & 15) - 1,
-                                          'emptiest_streams': b >> 24 & 1, 'fails_since': c & 0xFFFF, 'busy_since': c >> 16}))
+                                          'ring': (b & 15) - 1, 'ring_slices_ahead': b >> 4 & 0xFFF, 'file_all_in': b >> 16 & 1,
+                                          'mid_stream': b >> 17 & 1, 'answered': b >> 18 & 1, 'hit_samples_left': (b >> 20) * 16,
+                                          'ring_fed_ms_ago': c >> 16 & 255, 'stream_ring': (c >> 24 & 15) - 1, 'ring_streams': c >> 28 & 1,
+                                          'fails_since': c & 255, 'busy_since': c >> 8 & 255}))
                     raise SystemExit(0)
                 out = dict(zip(FIELDS, v))
                 u = out['underruns']                      # (drum_real.c: a nibble per cause, they wrap at 15)

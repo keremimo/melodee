@@ -93,6 +93,7 @@ static struct {
     uint32_t streamed, switches, busy;           /* blocks the stream gave; streams opened for another ring; takes
                                                   * that found no block in yet (the card still on its way) */
     uint8_t retry[MOD3_RING_N];                  /* each ring's damaged blocks in a row */
+    uint32_t fed[MOD3_RING_N];                   /* when each ring was last given slices (us) */
     uint32_t log_under, log_fails, log_busy, nlog;   /* the dropout log: under as last seen, the counts then; entries */
     uint32_t log[RCD_NLOG][5];                   /* .. the last RCD_NLOG dropouts (rcd_watch) */
 } rcd __attribute__((section(".pool")));
@@ -569,6 +570,7 @@ static int rcd_stream(uint32_t k, uint32_t rem)
     }
     __asm__ volatile("" ::: "memory");
     r->wr = wr + n;
+    rcd.fed[k] = RCD_US();
     rcd.kb += n * 8u;
     rcd.ssec++;
     rcd.staken++;
@@ -625,6 +627,7 @@ static int rcd_ring(uint32_t k, uint32_t now, uint32_t rem)
     }
     __asm__ volatile("" ::: "memory");
     r->wr = wr + n;
+    rcd.fed[k] = RCD_US();
     rcd.kb += n * 8u;
     return 1;
 }
@@ -719,8 +722,11 @@ static void rcd_watch(uint32_t now)
     e[0] = now / 1000u;
     e[1] = u ^ rcd.log_under;
     e[2] = (gap > 0xFFFFu ? 0xFFFFu : gap) | (uint32_t)RCD_STAGE() << 16 | n << 24;
-    e[3] = (mf > 0xFFFFu ? 0xFFFFu : mf) | mk << 16 | (uint32_t)rcd.sk << 20 | (mk < MOD3_RING_N && rcd.run[mk] ? 1u : 0u) << 24;
-    e[4] = ((rcd.fails - rcd.log_fails) & 0xFFFFu) | (rcd.busy - rcd.log_busy) << 16;
+    uint32_t why = rec_rings->rsv, wk = (why & 15u) - 1u, age = wk < MOD3_RING_N ? (now - rcd.fed[wk]) / 1000u : 0xFFu;
+    (void)mf; (void)mk;
+    e[3] = why;                                  /* (the synth's: drum_real.c drk_why) */
+    e[4] = ((rcd.fails - rcd.log_fails) & 0xFFu) | ((rcd.busy - rcd.log_busy) & 0xFFu) << 8 |
+           (age > 0xFFu ? 0xFFu : age) << 16 | (uint32_t)rcd.sk << 24 | (wk < MOD3_RING_N && rcd.run[wk] ? 1u : 0u) << 28;
     rcd.log_under = u;
     rcd.log_fails = rcd.fails;
     rcd.log_busy = rcd.busy;

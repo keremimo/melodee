@@ -686,6 +686,19 @@ static int drk_low(const drk_ch_t *c, uint32_t n)
     return ahead < need && ahead < c->n - c->idx;
 }
 
+/* an underrun's why, for the host's dropout log (mod_rings_v3.rsv; rec_card.c rcd_watch): the ring (+ 1, 0 none),
+ * its slices past the ones taken (0xFFF: not answered), the file all in, mid-stream, answered, the hit's samples left
+ * / 16 */
+static void drk_why(const drk_ch_t *c)
+{
+    mod_rings_v3 *R = drk_rings;
+    const mod_ring_v3 *r = c->ring && R ? &R->r[c->ring - 1u] : 0;
+    uint32_t ans = r && r->ack == c->req, past = ans ? r->wr - c->rpos : 0xFFFu, left = (c->n - c->idx) >> 4;
+    if (!R)
+        return;
+    R->rsv = (uint32_t)c->ring | (past > 0xFFFu ? 0xFFFu : past) << 4 | (uint32_t)(ans && r->wr >= r->end) << 16 |
+             (uint32_t)c->inring << 17 | ans << 18 | (left > 0xFFFu ? 0xFFFu : left) << 20;
+}
 /* a channel whose first slice is still on its way (a card trim past the head): 1 silent this block. Once its ring is
  * answered it plays (an empty answer: it runs dry and ends); none in DRK_WAIT blocks (~145 ms): it ends, counted */
 #define DRK_WAIT 200u
@@ -726,8 +739,10 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
         if (c->on && !(c->wait && drk_wait(c))) {
             if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
                 c->fade = c->flen = DRK_CHOKE;
-                if (drk_rings)
+                if (drk_rings) {
+                    drk_why(c);
                     drk_rings->under += c->inring ? 1u : 1u << 16;   /* (mid-stream / in its head) */
+                }
             }
             if (!(c->kx ? drk_krun(c, x, n, 1) : drk_run(c, x, n)))
                 c->on = 0;
@@ -913,8 +928,10 @@ static __attribute__((noinline)) void drk_key_render(track_t *t, voice_t *v, int
         int held = v->gate != 0;
         if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
             c->fade = c->flen = DRK_CHOKE;
-            if (drk_rings)
+            if (drk_rings) {
+                drk_why(c);
                 drk_rings->under += c->inring ? 1u << 4 : 1u << 20;   /* (a key's: mid-stream / head) */
+            }
         }
         if (!drk_krun(c, x, n, held))
             c->on = 0;
