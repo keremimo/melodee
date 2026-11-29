@@ -436,7 +436,7 @@ static void con_card(const char *p)                              /* card kits' r
     con_kv("fails", (int32_t)rcd.fails);
     con_kv("reclaims", (int32_t)rcd.reclaims);
     con_kv("kb", (int32_t)rcd.kb);
-    con_kv("slices", rcd.mem ? (int32_t)rcd.slices : 0);
+    con_kv("slices", (int32_t)RCD_SLICES);
     con_kv("short_ram", (int32_t)rcd.short_ram);
     for (uint32_t k = 0; k < MOD3_RING_N; k++)
         if (rec_rings->r[k].req) { con_kx("req", rec_rings->r[k].req); con_kv("wr", (int32_t)(rec_rings->r[k].wr - rec_rings->r[k].rd)); }

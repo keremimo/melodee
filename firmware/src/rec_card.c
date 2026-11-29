@@ -17,8 +17,8 @@
  * file at the slice asked for and tops the ring up, RCD_CHUNK slices at a time. It is served between the screen's
  * transfers (lcd.c: every LCD_BAND bytes, lcd_svc) and every pass of the main loop (rcd_poll), so a claim waits for a
  * band, not a frame: the head only has to cover that wait (rcd.gap_max, the console's card command, is the longest
- * seen). The rings' RAM (RES_CARD_RING, MOD3_RING_N rings of RCD_RING_MAX slices, fewer when the arena is short) is
- * borrowed while any ring is claimed and RCD_KEEP_MS after. Without the card nothing is filled: hits fade at their
+ * seen). Each ring's RAM (RES_CARD_RING + k, RCD_SLICES slices) is taken as its claim is answered and given back
+ * when the hit lets it go (none to be had: that hit fades at its head's end). Without the card nothing is filled: hits fade at their
  * heads' ends.
  *
  * Recording (Record kit on a track that plays a card kit, rec_store.c REC_CARD_SLOT): the take goes to the kit's
@@ -30,12 +30,11 @@
                                                   * its short name */
 #define RCK_HEAD 768u                            /* a pad's head in RAM, bytes: the record's header and 87 slices,
                                                   * >= 27 ms at the densest (44.1 kHz, 14 samples a slice) */
-#define RCD_RING_MAX 512u                        /* slices a ring holds: 4 KB, ~160 ms at the densest */
-#define RCD_RING_MIN 64u
+#define RCD_SLICES 256u                          /* slices a ring holds: 2 KB, ~80 ms at the densest; one per hit
+                                                  * streaming, taken as its claim is answered, given back at its end */
 #define RCD_CHUNK 128u                           /* slices a ring is given at a time (1 KB: ~0.8 ms at 12 MHz) */
 #define RCD_SVC_US 1500u                         /* card time between two screen bands, at most */
 #define RCD_BUDGET_MS 24u                        /* .. a main loop pass's */
-#define RCD_KEEP_MS 10000u                       /* the rings' RAM kept after the last claim */
 #define RCD_SPARE_KB 1024u                       /* a take leaves this much of the card free */
 #define REC_CW 8192u                             /* a take's bytes past RCD_TH staged before they go to the card */
 #define RCD_TH 512u                              /* a take's first bytes kept in the stage (its header goes there last) */
@@ -52,10 +51,9 @@ static struct {
     FIL tf;                                      /* the take's (and rck_load's while none goes on) */
     uint32_t req[MOD3_RING_N], from[MOD3_RING_N], seen[MOD3_RING_N], at[MOD3_RING_N];   /* the claim each file
                                                   * serves, its first slice; rd as last seen, since when */
-    uint32_t *mem, slices, idle;                 /* the rings' RAM, slices each, the last time one was claimed */
+    uint32_t *buf[MOD3_RING_N];                  /* each ring's RAM (RES_CARD_RING + k) while it is claimed */
     uint32_t tpos, tn, tslot;                    /* the take's file: written up to tpos, tn bytes waiting; its pad */
     uint8_t *stage;                              /* .. its stage (Record kit's: RCD_TH, then REC_CW) */
-    uint32_t tried;                              /* (rcd_poll: the rings last asked for, ms) */
     uint32_t svc_at, gap_max, svc_n, svc_us;     /* the last service (us; 0 none claimed), the longest wait between
                                                   * two while a ring was claimed; services that served, their time */
     uint32_t opens, fails, reclaims, kb, short_ram;   /* since power-on, for the console */
@@ -330,42 +328,28 @@ static void rcd_lost(void)
     if (rcd.take) { rcd.take = 0; rcd.tn = 0; }
     rckl.gen = 0;
 }
-static int rcd_alloc(void)
+/* ring k's RAM: RCD_SLICES slices, outside the cache's RAM first (SPI1's DMA does not reach it: sd.c reads through
+ * sd_blk there); 0 none (the hit fades at its head's end) */
+static uint32_t *rcd_buf(uint32_t k)
 {
-    uint32_t *p = 0, n;
-    UA_MEMORY_GUARD_OFF();                       /* (the cache's RAM last: SPI1's DMA does not reach it, sd.c reads
-                                                  * through sd_blk there, a block at a time) */
-    for (n = RCD_RING_MAX; n >= RCD_RING_MIN && !p; n /= 2u) {
-        p = resource_allocate_impl(RES_CARD_RING, n * 8u * MOD3_RING_N, 0, 1u << RESOURCE_CACHE_BANK);
-        if (!p) p = resource_allocate_impl(RES_CARD_RING, n * 8u * MOD3_RING_N, 0, 0);
+    if (!rcd.buf[k]) {
+        UA_MEMORY_GUARD_OFF();
+        void *p = resource_allocate_impl(RES_CARD_RING + k, RCD_SLICES * 8u, 0, 1u << RESOURCE_CACHE_BANK);
+        if (!p) p = resource_allocate_impl(RES_CARD_RING + k, RCD_SLICES * 8u, 0, 0);
+        UA_MEMORY_GUARD_ON();
+        if (!p) rcd.short_ram++;
+        rcd.buf[k] = (uint32_t *)p;
     }
-    UA_MEMORY_GUARD_ON();
-    if (!p) { rcd.short_ram++; return 0; }
-    rcd.slices = n * 2u;                         /* (the loop halved it once more) */
-    rcd.mem = p;
-    return 1;
+    return rcd.buf[k];
 }
-static void rcd_free(void)
+static void rcd_unbuf(uint32_t k)                /* (its claim gone: nothing reads it) */
 {
-    for (uint32_t k = 0; k < MOD3_RING_N; k++) {
-        rcd_close(k);
-        rec_rings->r[k].ack = 0;
-        rec_rings->r[k].buf = 0;
-    }
+    if (!rcd.buf[k]) return;
+    rec_rings->r[k].buf = 0;
     UA_MEMORY_GUARD_OFF();
-    resource_release(RES_CARD_RING);
+    resource_release(RES_CARD_RING + k);
     UA_MEMORY_GUARD_ON();
-    rcd.mem = 0;
-}
-/* the rings' RAM back when none is claimed (a take wants it): 1 given back (rcd_poll takes it again later) */
-static int rcd_idle_free(void)
-{
-    if (!rcd.mem) return 0;
-    for (uint32_t k = 0; k < MOD3_RING_N; k++)
-        if (rec_rings->r[k].req) return 0;
-    rcd_free();
-    rcd.tried = fm1_ms;
-    return 1;
+    rcd.buf[k] = 0;
 }
 /* ring k's claim answered: its pad's file at the slice asked for (none: answered empty, the hit fades) */
 static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
@@ -381,9 +365,9 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
         return;                                  /* (claimed again meanwhile: the next pass) */
     rcd_close(k);
     r->wr = 0;
-    r->mask = rcd.slices - 1u;
-    r->buf = rcd.mem + 2u * rcd.slices * k;
-    if (REC_CARD_SLOT(s) && rck[c].on && !rck[c].missing) {
+    r->mask = RCD_SLICES - 1u;
+    r->buf = rcd_buf(k);
+    if (r->buf && REC_CARD_SLOT(s) && rck[c].on && !rck[c].missing) {
         rck_path(p, rck[c].name, (int32_t)(s % MOD3_RPAD));
         if (f_open(&rcd.f[k], p, FA_READ) == FR_OK) {
             uint32_t size = (uint32_t)f_size(&rcd.f[k]) / 8u;
@@ -409,7 +393,7 @@ static int rcd_ring(uint32_t k, uint32_t now)
 {
     mod_ring_v3 *r = &rec_rings->r[k];
     uint32_t q = r->req;
-    if (!q) { rcd_close(k); return 0; }
+    if (!q) { rcd_close(k); rcd_unbuf(k); return 0; }
     if (q != r->ack) { rcd_answer(k, q, now); return 1; }
     if (r->rd != rcd.seen[k]) { rcd.seen[k] = r->rd; rcd.at[k] = now; }
     else if (now - rcd.at[k] > MOD3_RING_IDLE_MS) {   /* a claim nobody reads any more (a part gone): taken back */
@@ -418,6 +402,7 @@ static int rcd_ring(uint32_t k, uint32_t now)
         fm1_irq_on();
         rcd.reclaims++;
         rcd_close(k);
+        rcd_unbuf(k);
         return 0;
     }
     if (rcd.req[k] != q)
@@ -451,7 +436,7 @@ static int rcd_wants(void)
         uint32_t q = r->req;
         if (!q) continue;
         rcd.claimed = 1;
-        if (q != r->ack || !rcd.mem) want = 1;
+        if (q != r->ack) want = 1;
         else if (rcd.req[k] == q && r->wr < r->end && r->wr - r->rd <= (r->mask + 1u) / 2u) want = 1;
     }
     return want;
@@ -460,9 +445,8 @@ static int rcd_wants(void)
 static void rcd_serve(uint32_t us, uint32_t now)
 {
     uint32_t t0 = RCD_US();
-    if (!card_ready() || (!rcd.mem && !rcd_alloc()))
+    if (!card_ready())
         return;
-    rcd.idle = now;
     for (int more = 1; more && RCD_US() - t0 <= us;) {
         more = 0;
         for (uint32_t k = 0; k < MOD3_RING_N; k++) more |= rcd_ring(k, now);
@@ -491,15 +475,7 @@ static void rcd_poll(uint32_t now)
     if (!rcd.hooked) rcd_hooks();
     rcd_tick();
     if (!rcd.claimed) {
-        uint32_t kits = 0;
-        for (uint32_t c = 0; c < MOD3_NCKIT; c++) kits |= rck[c].on && !rck[c].missing;
-        for (uint32_t k = 0; k < MOD3_RING_N; k++) rcd_close(k);
-        if (kits && !rcd.mem && card_ready() && now - rcd.tried > 1000u) {   /* a card kit loaded: its rings taken
-                                                  * now, not at its first hit (the arena may be gone by then) */
-            rcd.tried = now;
-            if (rcd_alloc()) rcd.idle = now;
-        }
-        if (rcd.mem && !kits && now - rcd.idle > RCD_KEEP_MS) rcd_free();   /* (kept while a card kit is loaded) */
+        for (uint32_t k = 0; k < MOD3_RING_N; k++) { rcd_close(k); rcd_unbuf(k); }
         return;
     }
     rcd_serve(RCD_BUDGET_MS * 1000u, now);

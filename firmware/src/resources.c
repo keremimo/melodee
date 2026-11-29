@@ -20,7 +20,8 @@ enum { RES_ENGINE0, RES_NOTE_HISTORY = RES_ENGINE0 + NPART, RES_FX0,
 #endif
        RES_PUNCH,
 #if MELODEE_SD
-       RES_CARD_RING,                                 /* card kits' rings (rec_card.c), while a hit streams */
+       RES_CARD_RING,                                 /* card kits' rings (rec_card.c), one per hit streaming (MOD3_RING_N) */
+       RES_CARD_RING_END = RES_CARD_RING + MOD3_RING_N - 1u,
        RES_CARD_KIT0,                                 /* .. their heads, a card kit playing each (MOD3_NCKIT) */
        RES_CARD_KIT_END = RES_CARD_KIT0 + MOD3_NCKIT - 1u,
 #endif

@@ -54,8 +54,7 @@ static const char *rck_project(void);
 static int32_t rck_new(void);
 static int rck_delete(uint32_t c);
 static int rck_ready(uint32_t c);
-static uint32_t rcd_stage_n(void);
-static int rcd_idle_free(void);              /* (a take short of RAM: the idle rings given back) */                /* (a card take's stage: its bytes) */
+static uint32_t rcd_stage_n(void);                /* (a card take's stage: its bytes) */
 #else
 #define rec_rings ((mod_rings_v3 *)0)
 #define rec_cpad ((const mod_cpad_v3 *)0)
