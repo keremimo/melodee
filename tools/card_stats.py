@@ -28,7 +28,11 @@ with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
                 d = m.data[4:]
                 n = d[1]
                 v = [sum(d[2 + k * 5 + j] << (7 * j) for j in range(5)) for k in range(n)]
-                print(json.dumps(dict(zip(FIELDS, v))))
+                out = dict(zip(FIELDS, v))
+                u = out['underruns']                      # (drum_real.c: a nibble per cause, they wrap at 15)
+                out['underruns'] = {'pad_mid': u & 15, 'key_mid': u >> 4 & 15, 'dry': u >> 8 & 15,
+                                    'pad_head': u >> 16 & 15, 'key_head': u >> 20 & 15, 'first_wait': u >> 24 & 15}
+                print(json.dumps(out))
                 raise SystemExit(0)
         time.sleep(.005)
 raise SystemExit('no reply (a build with card kits answers editor command 95)')

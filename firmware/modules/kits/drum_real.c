@@ -701,7 +701,7 @@ static int drk_wait(drk_ch_t *c)
         c->wait = 0;
         c->on = 0;
         if (R)
-            R->under++;
+            R->under += 1u << 24;                    /* (diagnostics by nibble: card_stats.py) */
     }
     return 1;
 }
@@ -727,7 +727,7 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
             if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
                 c->fade = c->flen = DRK_CHOKE;
                 if (drk_rings)
-                    drk_rings->under++;
+                    drk_rings->under += c->inring ? 1u : 1u << 16;   /* (mid-stream / in its head) */
             }
             if (!(c->kx ? drk_krun(c, x, n, 1) : drk_run(c, x, n)))
                 c->on = 0;
@@ -758,7 +758,7 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
                 c->on = 0;
                 dried = 1;
                 if (!c->fade && drk_rings)
-                    drk_rings->under++;
+                    drk_rings->under += 1u << 8;
             }
         }
         for (uint32_t i = 0; c->ease && i < n; i++) {
@@ -914,7 +914,7 @@ static __attribute__((noinline)) void drk_key_render(track_t *t, voice_t *v, int
         if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
             c->fade = c->flen = DRK_CHOKE;
             if (drk_rings)
-                drk_rings->under++;
+                drk_rings->under += c->inring ? 1u << 4 : 1u << 20;   /* (a key's: mid-stream / head) */
         }
         if (!drk_krun(c, x, n, held))
             c->on = 0;
@@ -938,7 +938,7 @@ static __attribute__((noinline)) void drk_key_render(track_t *t, voice_t *v, int
             c->on = 0;
             dried = 1;
             if (!c->fade && drk_rings)
-                drk_rings->under++;
+                drk_rings->under += 1u << 8;
         }
     }
     for (uint32_t k = 0; c->ease && k < n; k++) {
