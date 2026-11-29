@@ -625,7 +625,7 @@ void fm1_cstart(void)
         bootguard.failed = 0;
         bootguard.pending = 0;
     }
-    if (bootguard.pending)
+    if (bootguard.pending && !(p3 & 1u))             /* (switched off within 30 s: not a crash) */
         bootguard.failed++;
     bootguard.pending = 1;
     if (bootguard.failed >= 2u) {
