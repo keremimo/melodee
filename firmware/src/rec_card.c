@@ -30,9 +30,10 @@
                                                   * its short name */
 #define RCK_HEAD 768u                            /* a pad's head in RAM, bytes: the record's header and 87 slices,
                                                   * >= 27 ms at the densest (44.1 kHz, 14 samples a slice) */
-#define RCD_SLICES 256u                          /* slices a ring holds: 2 KB, ~80 ms at the densest; one per hit
+#define RCD_SLICES 512u                          /* slices a ring holds: 4 KB, ~160 ms at the densest; one per hit
                                                   * streaming, taken as its claim is answered, given back at its end */
-#define RCD_CHUNK 128u                           /* slices a ring is given at a time (1 KB: ~0.8 ms at 12 MHz) */
+#define RCD_CHUNK 256u                           /* slices a ring is given at one read (2 KB: a card's ~3 ms to start a
+                                                  * random read spread over more of them) */
 #define RCD_SVC_US 1500u                         /* card time between two screen bands, at most */
 #define RCD_BUDGET_MS 24u                        /* .. a main loop pass's */
 #define RCD_SPARE_KB 1024u                       /* a take leaves this much of the card free */
@@ -432,7 +433,8 @@ static int rcd_ring(uint32_t k, uint32_t now)
     if (n > RCD_CHUNK) n = RCD_CHUNK;
     uint32_t mis = (rcd.from[k] + wr + n) & 63u;   /* (ends on the card's sectors: whole ones go by DMA) */
     if (n > mis + 32u) n -= mis;
-    if (!n || (n < 32u && n < left && n < m + 1u - at))   /* (a short run up to the wrap: read too) */
+    if (!n || (n < RCD_CHUNK / 2u && n < left && n < m + 1u - at))   /* (short reads waste the card's start: 1 KB at
+                                                  * least, but a short run up to the wrap or the end) */
         return 0;
     UINT got;
     uint32_t t0 = RCD_US();
