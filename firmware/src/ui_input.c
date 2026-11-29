@@ -1430,9 +1430,10 @@ static void edit_param(uint32_t slot, int32_t steps)
             ui.uslot = (uint16_t)clamp((int32_t)ui.uslot + list_accel(EN_K1, steps, UP_SLOTS, 0), 0, UP_SLOTS - 1);
         return;
     }
-    if (pg->graph == GR_SYNTHS || pg->graph == GR_FLASH) {   /* GLO's SYNTHS, STORAGE: KNOB 1 / 2 the row */
-        uint32_t k = pg->graph == GR_SYNTHS ? SK_SYNTH : SK_FLASH;
-        uint8_t *c = k == SK_SYNTH ? &slv.syn : &slv.fl;
+    if (pg->graph == GR_SYNTHS || pg->graph == GR_FLASH || pg->graph == GR_CARD) {   /* GLO's SYNTHS, STORAGE, CARD:
+                                                                                  * KNOB 1 / 2 the row */
+        uint32_t k = pg->graph == GR_SYNTHS ? SK_SYNTH : pg->graph == GR_CARD ? SK_CARD : SK_FLASH;
+        uint8_t *c = k == SK_SYNTH ? &slv.syn : k == SK_CARD ? &slv.cd : &slv.fl;
         if (slot == 0u)
             *c = (uint8_t)clamp((int32_t)slot_cur(k) + steps, 0, (int32_t)slot_count(k) - 1);
         return;
@@ -2384,6 +2385,10 @@ static void ui_confirm_accept(void)
         track_remove(ui.confirm_trk % NTRK);
     } else if (kind == CF_DEL_ITEM) {
         sti_delete(ui.confirm_trk);
+#if MELODEE_SD
+    } else if (kind == CF_DEL_CARD) {
+        card_delete_row(ui.confirm_trk);
+#endif
 #if REC_TAKES
     } else if (kind == CF_DEL_KIT) {
         kit_rec_delete(ui.confirm_trk % MOD3_NREC);

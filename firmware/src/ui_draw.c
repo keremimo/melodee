@@ -1185,6 +1185,12 @@ static void confirm_text(char *a, char *b)
     case CF_DEL_ITEM:                                   /* GLO > SYNTHS / STORAGE (storage_items.c) */
         sti_question(k, a, b);
         break;
+#if MELODEE_SD
+    case CF_DEL_CARD:                                   /* GLO > CARD: a file on the card */
+        str_cpy(a, "DELETE FROM CARD?", 24);
+        card_row_name(k, b);
+        break;
+#endif
 #if REC_TAKES
     case CF_DEL_KIT:                                    /* Record kit's sheet: a recorded kit, all its takes */
         str_cpy(a, "DELETE KIT 1?", 24);

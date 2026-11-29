@@ -324,37 +324,77 @@ static uint32_t ed_bk_commit_inner(void)
     return 0;
 }
 static uint32_t ed_bk_commit(void) { return ed_bk_commit_inner(); }
+/* A PUT's steps without the wire (the editor's, below; card.c's): begin object id of len bytes whose CRC is crc, its
+ * bytes in order, commit. 0, or the wire's rc (1 bad request, 2 bad data, 3 busy, 4 storage, 5 session gone) */
+static uint32_t ed_bk_begin(uint32_t id, uint32_t len, uint32_t crc)
+{
+    if (id > 28u && !ed_bk_project(id) && !ed_bk_kit(id)) return 1;
+    if (ed_flash_stop()) return 3;
+    if (len > ED_BK_LEN_MAX(id) || (id == 0u && !len) ||
+        (id == 1u && len != sizeof(persist_t) && len != sizeof(persist_t) + sizeof(tmpl_t)) ||
+        (!ed_bk_project(id) && !ed_bk_kit(id) && len > BANK_STORE_SIZE) ||   /* (a record: rec_max, above) */
+        (ed_bk_preset_bank(id)<UP_BANKS && len>3840u) ||
+        (id==8u && len)) return 1;
+    ed_bk_valid=ed_bk_put=0;
+    ed_bk_gen=++proj_wire_gen;
+#if MELODEE_FLASH
+#ifdef REC_STORE
+    if(ed_bk_kit(id)){                           /* a kit: each pad record streamed in as its bytes come */
+        if(ed_bk_ram_only())return 4;
+        if(len && (!flash_ok || rec_box_put_begin(&ed_bk_stage,id-ED_BK_KIT0,len)))return len<REC_BOX_HEAD?1:4;
+        ed_bk_box_crc=0xFFFFFFFFu;
+    }else
+#endif
+    if(ed_bk_project(id) && len && !ed_bk_ram_only()){
+        uint32_t slot=id?ed_bk_slot(id):proj_cur<PROJ_SLOTS?proj_cur:0u;
+        if(!flash_ok || st_stream_begin(&ed_bk_stage,st_proj_obj(slot),len))return 4;
+    }else if(len>sizeof proj_wire_u.raw)return 1;
+#endif
+    ed_bk_put = 1; ed_bk_id = (uint8_t)id; ed_bk_len = len;
+    ed_bk_crc = crc; ed_bk_pos = 0;
+    ed_bk_usb = usb.resets; ed_bk_ms = fm1_ms;
+    return 0;
+}
+static uint32_t ed_bk_chunk(const uint8_t *src, uint32_t count)
+{
+    if (!ed_bk_put || ed_bk_gen != proj_wire_gen) { ed_bk_put = 0; return 5; }   /* (a project save / load reused the
+                                                                              * staging RAM) */
+    if (!count || count > ed_bk_len - ed_bk_pos) return 1;
+    ed_bk_ms = fm1_ms;
+#if MELODEE_FLASH
+#ifdef REC_STORE
+    if(ed_bk_kit(ed_bk_id) && !ed_bk_ram_only()){
+        uint8_t chunk[256];                          /* (a pad's commit reads the flash through st_buf: the transfer
+                                                      * buffer's own RAM, main_scratch) */
+        for (uint32_t at = 0, m; at < count; at += m) {
+            m = count - at < sizeof chunk ? count - at : (uint32_t)sizeof chunk;
+            memcpy(chunk,src+at,m);
+            ed_bk_box_crc=st_crc32_update(ed_bk_box_crc,chunk,m);
+            int rc=rec_box_put_write(chunk,m);
+            if(rc){ed_bk_put=0;return rc==-2?2:rc==-1?1:4;}
+        }
+    }else
+#endif
+    if(ed_bk_project(ed_bk_id) && !ed_bk_ram_only()){
+        if(st_stream_write(&ed_bk_stage,src,count)){ed_bk_put=0;return 4;}
+    }else
+#endif
+        memcpy(ED_BK_RAW+ed_bk_pos,src,count);
+    ed_bk_pos+=count;
+    return 0;
+}
+static uint32_t ed_bk_end(void)
+{
+    if (!ed_bk_put || ed_bk_gen != proj_wire_gen) { ed_bk_put = 0; return 5; }
+    uint32_t rc = ed_bk_commit(); ed_bk_put = 0; return rc;
+}
 static uint32_t ed_bk_write(const uint8_t *a, uint32_t n)
 {
     if (n < 2u || a[0] > 3u || (a[1] > 28u && !ed_bk_project(a[1]) && !ed_bk_kit(a[1]))) return 1;
     if (ed_flash_stop()) return 3;
     if (a[0] == 0u) {
         if (n != 12u || a[6] > 15u || a[11] > 15u) return 1;
-        uint32_t len = ed_bk_r32(a + 2);
-        if (len > ED_BK_LEN_MAX(a[1]) || (a[1] == 0u && !len) ||
-            (a[1] == 1u && len != sizeof(persist_t) && len != sizeof(persist_t) + sizeof(tmpl_t)) ||
-            (!ed_bk_project(a[1]) && !ed_bk_kit(a[1]) && len > BANK_STORE_SIZE) ||   /* (a record: rec_max, above) */
-            (ed_bk_preset_bank(a[1])<UP_BANKS && len>3840u) ||
-            (a[1]==8u && len)) return 1;
-        ed_bk_valid=ed_bk_put=0;
-        ed_bk_gen=++proj_wire_gen;
-#if MELODEE_FLASH
-#ifdef REC_STORE
-        if(ed_bk_kit(a[1])){                         /* a kit: each pad record streamed in as its bytes come */
-            if(ed_bk_ram_only())return 4;
-            if(len && (!flash_ok || rec_box_put_begin(&ed_bk_stage,a[1]-ED_BK_KIT0,len)))return len<REC_BOX_HEAD?1:4;
-            ed_bk_box_crc=0xFFFFFFFFu;
-        }else
-#endif
-        if(ed_bk_project(a[1]) && len && !ed_bk_ram_only()){
-            uint32_t slot=a[1]?ed_bk_slot(a[1]):proj_cur<PROJ_SLOTS?proj_cur:0u;
-            if(!flash_ok || st_stream_begin(&ed_bk_stage,st_proj_obj(slot),len))return 4;
-        }else if(len>sizeof proj_wire_u.raw)return 1;
-#endif
-        ed_bk_put = 1; ed_bk_id = a[1]; ed_bk_len = len;
-        ed_bk_crc = ed_bk_r32(a + 7); ed_bk_pos = 0;
-        ed_bk_usb = usb.resets; ed_bk_ms = fm1_ms;
-        return 0;
+        return ed_bk_begin(a[1], ed_bk_r32(a + 2), ed_bk_r32(a + 7));
     }
     if (!ed_bk_put || ed_bk_id != a[1] || ed_bk_usb != usb.resets || fm1_ms - ed_bk_ms > 15000u ||
         ed_bk_gen != proj_wire_gen) {                 /* (a project save / load reused the staging RAM) */
@@ -364,29 +404,30 @@ static uint32_t ed_bk_write(const uint8_t *a, uint32_t n)
     if (a[0] == 3u) { ed_bk_put = 0; return n == 2u ? 0u : 1u; }
     if (a[0] == 2u) {
         if (n != 2u) return 1;
-        uint32_t rc = ed_bk_commit(); ed_bk_put = 0; return rc;
+        return ed_bk_end();
     }
     if (n < 9u || a[6] > 15u || ed_bk_r32(a + 2) != ed_bk_pos) return 1;
     uint32_t count = ed_unpack7(a + 7, n - 7u, ed_transfer_buf, 256u);
     if (!count || count > ed_bk_len - ed_bk_pos) return 1;
-#if MELODEE_FLASH
-#ifdef REC_STORE
-    if(ed_bk_kit(ed_bk_id) && !ed_bk_ram_only()){
-        uint8_t chunk[256];                          /* (a pad's commit reads the flash through st_buf: the transfer
-                                                      * buffer's own RAM, main_scratch) */
-        memcpy(chunk,ed_transfer_buf,count);
-        ed_bk_box_crc=st_crc32_update(ed_bk_box_crc,chunk,count);
-        int rc=rec_box_put_write(chunk,count);
-        if(rc){ed_bk_put=0;return rc==-2?2:rc==-1?1:4;}
-    }else
-#endif
-    if(ed_bk_project(ed_bk_id) && !ed_bk_ram_only()){
-        if(st_stream_write(&ed_bk_stage,ed_transfer_buf,count)){ed_bk_put=0;return 4;}
-    }else
-#endif
-        memcpy(ED_BK_RAW+ed_bk_pos,ed_transfer_buf,count);
-    ed_bk_pos+=count;
+    return ed_bk_chunk(ed_transfer_buf, count);
+}
+/* A stored object's bytes without the wire (card.c): its length after an inventory (ed_bk_capture(1)), then its
+ * bytes range by range. Saved projects, preset banks and kits (the runtime, id 0, needs a capture: not here) */
+static int ed_bk_open(uint32_t id, uint32_t *len)
+{
+    if (!id || ed_bk_capture(1) || !ed_bk_object(id, len)) return -1;
     return 0;
+}
+static int ed_bk_read(uint32_t id, uint32_t off, uint8_t *dst, uint32_t n)
+{
+#if MELODEE_FLASH
+    if (st_obj_ok(ed_bk_source_obj)) return st_read_range(ed_bk_source_obj, ed_bk_source_copy, off, dst, n) ? -1 : 0;
+#ifdef REC_STORE
+    if (ed_bk_kit(id)) return rec_box_read(off, dst, n) ? -1 : 0;
+#endif
+#endif
+    (void)id; (void)off; (void)dst; (void)n;
+    return -1;
 }
 static int ed_backup_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
 {

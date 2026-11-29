@@ -8,6 +8,8 @@
  *                and ends at 150 ms of silence, or when the RAM it is encoded into is full ("Full": as long as the
  *                arena has room, so a track that leaves its synth unloaded gives a longer one); it is written once it
  *                has ended and kept at once (the keys play it)
+ *   From card    (an m-card with WAV files: MELODEE_SD) KNOB 1 picks a file, OCT+ makes it the Pad's take: read,
+ *                mixed to mono and resampled to FS as it is fed to the synth, as a take from USB is (card.c card_wav_*)
  *   Clear pad    the pad's take gone (red)
  *   Delete kit   the whole kit, after its question
  * A pad struck while the sheet is open (a key, an SMK-37 pad, a note from MIDI in) plays its take and becomes the
@@ -22,11 +24,26 @@
                                                          * the card takes ~100 ms: 4096 samples a poll fell behind) */
 #define KT_RING 16384u                                  /* the take's ring (bytes): 186 ms the main loop may fall behind */
 #define KT_SPARE 4096u                                  /* arena bytes left free beside the take's stage */
-static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep; int16_t prev; uint32_t t, f; } ks;
+static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav; int16_t prev; uint32_t t, f, fed; } ks;
+#if MELODEE_SD
+static int card_ready(void);                            /* card.c */
+static uint32_t card_wav_n(void);
+static void card_wav_name(uint32_t i, char *b, uint32_t cap);
+static int card_wav_open(uint32_t i);
+static int32_t card_wav_pull(int16_t *out, uint32_t max);
+static void card_wav_close(void);
+static const char *card_said;
+#define KT_CARD() card_ready()
+#else
+#define KT_CARD() 0
+#define card_wav_close() ((void)0)
+#endif
+enum { KLD_OFF, KLD_PREP, KLD_FEED, KLD_END };              /* ks.load: From card's take (kit_rec_poll) */
 /* the sheet's track struck (input_on / input_off, the audio ISR's or the UI's): the drum, when, still down */
 static volatile struct { uint8_t note, down, news, rel, rels; uint32_t t; } kh;   /* (rel: a note let go: its pad
                                                   * the last struck one's, the press ends: kit_rec_poll) */
-static const sheet_row_t SHEET_KIT[];
+static const sheet_row_t SHEET_KIT[], SHEET_KITC[];
+static int kt_sheet_on(void) { return pop.on == POP_SHEET && (pop.rows == SHEET_KIT || pop.rows == SHEET_KITC); }
 static void kit_rec_hear(const track_t *t, uint32_t note, uint32_t vel)
 {
     if (!ks.on || t != &trk[ks.trk] || pads_rec(t) < 0)
@@ -54,7 +71,8 @@ static void kt_sheet(uint32_t sel)
         int32_t v = kt_value(ks.slot);
         str_cpy(t, d && d->fmt == F_ENUM && d->names && v >= d->min && v <= d->max ? d->names[v] : "", 6);
     }
-    sheet_open(t, "record", SHEET_KIT, 4u);
+    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 5u);
+    else sheet_open(t, "record", SHEET_KIT, 4u);
     pop.sel = (uint8_t)sel;
 }
 /* the synth's rec_stream (MOD3_TS_*): MOD3_TK_* */
@@ -69,8 +87,10 @@ static void kt_stop(void)
 {
     uint8_t st = kt.state;
     kt.state = KT_OFF;
-    if (st == KT_ARMED || st == KT_REC || st == KT_DONE)
+    if (st == KT_ARMED || st == KT_REC || st == KT_DONE || ks.load == KLD_FEED || ks.load == KLD_END)
         (void)kt_stream(0, 0, MOD3_TS_ABORT);
+    if (ks.load >= KLD_FEED) card_wav_close();
+    ks.load = KLD_OFF;
     ks.saving = 0;
 }
 static void kt_release(void)
@@ -135,7 +155,7 @@ static void kt_pad_to(uint32_t pad)                     /* the Pad: a take waiti
 static void kt_pad_turn(int32_t s)
 {
     uint32_t n = pads_count(&trk[ks.trk]);
-    if (kt.state == KT_REC || kt.state == KT_DONE) return;
+    if (kt.state == KT_REC || kt.state == KT_DONE || ks.load) return;
     kt_pad_to((ks.pad + (s > 0 ? 1u : n - 1u)) % n);
 }
 static void kt_pad_act(void) { kt_pad_turn(1); kt_sheet(0); }
@@ -149,6 +169,7 @@ static void kt_rec_v(char *b)
     else if (kt.state == KT_ARMED) str_cpy(b, "Waiting", 10);
     else if (kt.state == KT_REC) { fmt_fix(b, (int32_t)(kt.n * 10u / FS), 1); str_cpy(b + str_len(b), " s", 3); }
     else if (kt.state == KT_DONE) str_cpy(b, "Saving", 10);
+    else if (ks.load) str_cpy(b, "Loading", 10);
     else if (ks.msg) str_cpy(b, MSG[ks.msg], 11);
     else str_cpy(b, rec_tab[kt_slot()].n ? "Taken" : "Empty", 10);
 }
@@ -161,14 +182,34 @@ static int kt_go(void)                                  /* Record: the store mad
     kt.state = KT_PREP;
     return 1;
 }
-static void kt_arm(void) { if (kt.state == KT_OFF) kt_go(); kt_sheet(1); }
+static void kt_arm(void) { if (kt.state == KT_OFF && !ks.load) kt_go(); kt_sheet(1); }
 static void kt_clear(void)
 {
     kt_stop();
     if (rec_hidden(kt_slot())) ks.msg = KT_HIDDEN;
     else ks.msg = (uint8_t)(rec_delete_pad(kt_slot()) ? MOD3_TK_FLASH : MOD3_TK_NONE);
+    kt_sheet(KT_CARD() ? 3u : 2u);
+}
+#if MELODEE_SD
+static void kt_wav_v(char *b)                           /* From card: the file KNOB 1 picked */
+{
+    uint32_t n = card_wav_n();
+    if (!n) { str_cpy(b, "No WAV", 10); return; }
+    card_wav_name(ks.wav % n, b, 11);
+}
+static void kt_wav_turn(int32_t s)
+{
+    uint32_t n = card_wav_n();
+    if (n) ks.wav = (uint8_t)((ks.wav + (s > 0 ? 1u : n - 1u)) % n);
+}
+static void kt_wav_load(void)                           /* From card's OCT+: the file into the Pad (kit_rec_poll) */
+{
+    if (kt.state != KT_OFF || ks.load) return;
+    if (!card_wav_n()) { ui_message("NO WAV ON CARD"); return; }
+    if (kt_go()) { kt.state = KT_OFF; ks.load = KLD_PREP; }   /* (kt_go's checks; its PREP is ours) */
     kt_sheet(2);
 }
+#endif
 static void kt_del(void) { kt_stop(); confirm_open(CF_DEL_KIT, ks.slot); }
 static void kit_rec_delete(uint32_t u)                  /* CF_DEL_KIT's answer (ui_input.c) */
 {
@@ -176,6 +217,13 @@ static void kit_rec_delete(uint32_t u)                  /* CF_DEL_KIT's answer (
 }
 static const sheet_row_t SHEET_KIT[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
+#if MELODEE_SD
+static const sheet_row_t SHEET_KITC[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
+                                         {"From card", kt_wav_v, kt_wav_turn, kt_wav_load, 0},
+                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
+#else
+static const sheet_row_t SHEET_KITC[1];
+#endif
 /* a frame drawn since the state was shown (ui_input runs between frames): "Preparing" and "Saving" are on the screen
  * before the main loop goes away for them */
 static int kt_drawn(void)
@@ -200,14 +248,61 @@ static uint32_t kt_feed_ring(void)
     }
     return st;
 }
+#if MELODEE_SD
+/* From card's take: the store made ready ("Loading" drawn first), the file read, resampled and fed to the synth
+ * KT_FEED_MS a poll (the ring's RAM its buffer), then kept as a recorded take is (its quiet tail, its level: the
+ * synth's). The take is as long as the store's room: a longer file is cut there ("Full") */
+static void kt_load_poll(void)
+{
+    if (ks.load == KLD_PREP) {
+        if (!kt_drawn()) return;
+        int room = rec_take_begin(kt_slot());
+        if (room < 0) { ks.load = KLD_OFF; ks.msg = (uint8_t)(room == -5 ? MOD3_TK_ROOM : MOD3_TK_FLASH); return; }
+        if (kt_stream(0, (uint32_t)room, MOD3_TS_BEGIN) != MOD3_TK_NONE) { rec_take_abort(); ks.load = KLD_OFF; ks.msg = MOD3_TK_FLASH; return; }
+        if (card_wav_open(ks.wav % (card_wav_n() ? card_wav_n() : 1u))) {
+            (void)kt_stream(0, 0, MOD3_TS_ABORT);
+            ks.load = KLD_OFF;
+            ui_message(card_said ? card_said : "NOT LOADED");
+            return;
+        }
+        ks.fed = 0;
+        ks.stop = MOD3_TK_NONE;
+        ks.load = KLD_FEED;
+        return;
+    }
+    if (ks.load == KLD_FEED) {
+        uint32_t t0 = fm1_ms, m = kt.cap < KT_FEED ? kt.cap : KT_FEED;
+        while (fm1_ms - t0 < KT_FEED_MS) {
+            int32_t n = card_wav_pull(kt.buf, m);
+            if (n < 0) { kt_stop(); ui_message(card_said ? card_said : "NOT LOADED"); return; }
+            if (!n) { ks.load = KLD_END; break; }
+            uint32_t st = kt_stream(kt.buf, (uint32_t)n, MOD3_TS_FEED);
+            ks.fed += (uint32_t)n;
+            if (st != MOD3_TK_NONE) { ks.stop = (uint8_t)st; ks.load = KLD_END; break; }
+        }
+        return;
+    }
+    if (!kt_drawn()) return;                            /* ("Loading" on the screen while it is kept) */
+    card_wav_close();
+    uint32_t end = kt_stream(0, ks.fed, MOD3_TS_END);
+    ks.msg = (uint8_t)(end != MOD3_TK_KEPT ? end : ks.stop == MOD3_TK_ROOM ? KT_FULL : MOD3_TK_KEPT);
+    if (ks.stop == MOD3_TK_FLASH) ks.msg = MOD3_TK_FLASH;
+    ks.load = KLD_OFF;
+    if (end == MOD3_TK_KEPT && pads_rec(&trk[ks.trk]) != (int32_t)ks.slot)
+        kt_kit(kt_value(ks.slot));
+}
+#endif
 /* the main loop: a pad struck (the Pad; held: Record), the store made ready, the take fed to the synth as it comes and
  * kept once it ends, the ring back when the sheet goes. Every change shows through the card's values (sheet_draw
  * redraws it when one differs) */
 static void kit_rec_poll(void)
 {
     if (!ks.on) return;
-    if (pop.on != POP_SHEET || pop.rows != SHEET_KIT) { kt_release(); return; }
-    if (kt.state != KT_OFF && transport_busy()) kt_stop();
+    if (!kt_sheet_on()) { kt_release(); return; }
+    if ((kt.state != KT_OFF || ks.load) && transport_busy()) kt_stop();
+#if MELODEE_SD
+    if (ks.load) { kt_load_poll(); return; }
+#endif
     uint32_t hp = pads_pad_of(&trk[ks.trk], kh.note);   /* (the pad the last note struck) */
     if (kh.rels) {                                      /* a note let go: the press of its pad ends */
         kh.rels = 0;
@@ -216,7 +311,7 @@ static void kit_rec_poll(void)
     if (kh.news) {                                      /* struck: that pad (not while a take runs: it is another's) */
         kh.news = 0;
         ks.held = 0;
-        if (kt.state != KT_REC && kt.state != KT_DONE) kt_pad_to(hp);
+        if (kt.state != KT_REC && kt.state != KT_DONE && !ks.load) kt_pad_to(hp);
     }
     if (kh.down && !ks.held && fm1_ms - kh.t >= KT_HOLD_MS) {   /* held: Record, once a press */
         ks.held = 1;

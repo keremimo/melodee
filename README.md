@@ -1297,6 +1297,7 @@ You can leave a tip with [ko-fi](https://ko-fi.com/keremimo).
   6581's and 8580's combined waveforms are included as data ([assets/resid](assets/resid/README.md))
 - FM6 engine: msfa from [Dexed](https://github.com/asb2m10/dexed) by Google Inc. and Pascal Gauthier ([Apache-2.0](LICENSES/Apache-2.0-msfa.txt))
 - Bluetooth MIDI: the BLE stack of [Optimist](https://github.com/w0ts/optimist) (GPL-3.0-only); provenance in [docs/BLE_MIDI.md](docs/BLE_MIDI.md#source-provenance)
+- m-card SD card support: the board by [Julius Vitkauskas](https://github.com/jvitkauskas/m-card); the card layer and USB drive from fm1-base by Julius Vitkauskas and Charles Vestal ([MPL-2.0](LICENSES/MPL-2.0.txt)); [FatFs](http://elm-chan.org/fsw/ff/) by ChaN ([BSD-1-Clause style](LICENSES/BSD-1-Clause-FatFs.txt))
 - Package format and boot files: [JieLi AC79 SDK](https://gitee.com/Jieli-Tech/fw-AC79_AIoT_SDK) ([Apache-2.0](LICENSES/Apache-2.0.txt); three of its files are in every package, none in this tree)
 - Contributions: [Charles Vestal](https://github.com/charlesvestal) (knob acceleration, 808/909 models and the radio calibration, PR #90),
   gabo_tor (nearest-degree microtonal SNAP, PR #93), David Konsumer (web emulator build, PR #53), HNguyen0325 (UC25HQ80 flash, PR #111),

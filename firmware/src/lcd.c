@@ -21,6 +21,15 @@ static void lcd_spin(uint32_t n)
         ;
 }
 
+/* The m-card (MELODEE_SD): the card shares SPI1. Every card session ends before it returns, and the USB drive's
+ * streams are ended by its own loop before the UI draws (card.c), so no transfer here meets an open one: nothing of
+ * the card's in this path (the crash screen's, kept in SRAM) */
+#if MELODEE_SD
+static void sd_wake(uint32_t lcd_baud);
+#define LCD_SD_PARK() fm1_sd_park() /* D/C high between transfers: the selected card's DO idles high (fm1_sd_hw.h) */
+#else
+#define LCD_SD_PARK() ((void)0)
+#endif
 static void lcd_sync(void)          /* finish the running transfer (before touching its buffer) */
 {
     if (!lcd_busy)
@@ -36,6 +45,7 @@ static void lcd_cmd(uint8_t c)
     fm1_lcd_send_cmd(c);
     fm1_lcd_wait();
     fm1_lcd_deselect();
+    LCD_SD_PARK();
 }
 
 static void lcd_data(const void *p, uint32_t n)
@@ -118,6 +128,10 @@ static void lcd_init(void)
 {
     uint32_t r, x;
     fm1_lcd_hw_init();
+#if MELODEE_SD
+    sd_wake(fm1_lcd_cur_baud);                       /* a card still in SD mode from power-on reads the panel's data
+                                                      * line as commands: CMD0 puts it in SPI mode first (sd.c) */
+#endif
     lcd_spin(2000000u);
     for (r = 0; r < sizeof LCD_SEQ; r += 2u + LCD_SEQ[r + 1u]) {
         if (LCD_SEQ[r] == 0x00u) {                       /* pseudo command: wait */

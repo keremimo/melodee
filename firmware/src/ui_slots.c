@@ -5,12 +5,13 @@
  * in ui_input.c does them, as the chips did), OCT- Stage. The slot picked is a card: its name larger, a line about it,
  * PROJECT's Boot chip on the one power-on loads. PROJECT's last row, New song: OCT+ starts it. Included by ui_draw.c */
 enum { SK_NONE, SK_PROJECT, SK_USER, SK_STORE,
-       SK_SYNTH, SK_FLASH };                            /* GLO > SYNTHS (the synths installed, their RAM), STORAGE (what
+       SK_SYNTH, SK_FLASH,                              /* GLO > SYNTHS (the synths installed, their RAM), STORAGE (what
                                                          * the flash keeps): their first row the room left */
+       SK_CARD };                                       /* GLO > CARD: the m-card's files (card.c), the card first */
 #define SL_Y0 Y_LABEL                                   /* the rows from y 32 (large type): 34 px, the card 58 */
 #define SL_ROW 34
 #define SL_CARD 58
-static struct { uint32_t sig; uint16_t first; uint8_t save_page, syn, fl; } slv;   /* save_page: USER reached by SAVE
+static struct { uint32_t sig; uint16_t first; uint8_t save_page, syn, fl, cd; } slv;   /* save_page: USER reached by SAVE
                                                                   * (+1): its sheet on Save here; syn, fl: SYNTHS',
                                                                   * STORAGE's row */
 static void name_rename(void);                          /* ui_name.c */
@@ -29,6 +30,18 @@ static void sl_kb(char *e, uint32_t bytes)              /* "35 KB" at e */
     fmt_int(e, (int32_t)((bytes + 1023u) / 1024u));
     str_cpy(e + str_len(e), " KB", 4);
 }
+#if MELODEE_SD
+/* GLO > CARD's rows (card.c, after the stores): row 0 the card, then its files */
+static uint32_t card_rows(void);
+static void card_row_label(uint32_t r, char *tag, char *nm);
+static void card_row_line(uint32_t r, char *b);
+static void card_row_right(uint32_t r, char *b);
+static uint16_t card_row_c(uint32_t r);
+static void card_enter(uint32_t r);                     /* OCT+: the row's sheet */
+static int card_item_savable(uint32_t it);              /* STORAGE's row: Save to card there */
+static void card_save_item(uint32_t it);
+static int card_mod_on(uint32_t k);
+#endif
 
 /* ---------------------------------------------- SYNTHS: the synth modules --- */
 #if MELODEE_MODULES
@@ -78,7 +91,11 @@ static void syn_line(uint32_t k, char *b)               /* the card's line (a sh
 {
     switch (mods[k].state) {
     case MS_LOADED: str_cpy(b, "In RAM, ", 24); sl_kb(b + 8, resource[RES_MODULE0 + k].size); return;
-    case MS_STORED: str_cpy(b, "Not loaded, ", 24); sl_kb(b + 12, mods[k].need); return;
+    case MS_STORED:
+#if MELODEE_SD
+        if (card_mod_on(k)) { str_cpy(b, "On card, ", 24); sl_kb(b + 9, mods[k].need); return; }
+#endif
+        str_cpy(b, "Not loaded, ", 24); sl_kb(b + 12, mods[k].need); return;
     case MS_NORAM:                                      /* "Needs 35 KB RAM" (RAM's row: the room there is) */
         str_cpy(b, "Needs ", 24);
         sl_kb(b + 6, mods[k].need);
@@ -104,6 +121,7 @@ static uint32_t slot_kind(void)
 #if MELODEE_MODULES
            pg->graph == GR_SYNTHS ? SK_SYNTH :
 #endif
+           pg->graph == GR_CARD ? SK_CARD :
            pg->graph == GR_FLASH ? SK_FLASH : SK_NONE;
 }
 static int slot_bulk(uint32_t k) { return k == SK_USER || k == SK_STORE; }   /* (presets: a range picked, SysEx in) */
@@ -111,6 +129,9 @@ static uint32_t slot_count(uint32_t k)
 {
 #if MELODEE_MODULES
     if (k == SK_SYNTH) return syn_count();
+#endif
+#if MELODEE_SD
+    if (k == SK_CARD) return card_rows();
 #endif
     return k == SK_FLASH ? sti_count() : k == SK_PROJECT ? (uint32_t)PROJ_TMPL + 1u : UP_SLOTS;
 }
@@ -120,8 +141,9 @@ static uint32_t slot_cur(uint32_t k)                    /* the row picked */
     case SK_PROJECT: return ui.proj_new ? (uint32_t)PROJ_TMPL : (uint32_t)song.g[G_SLOT] - 1u;
     case SK_USER: return ui.uslot % UP_SLOTS;
     case SK_SYNTH:
+    case SK_CARD:
     case SK_FLASH: {                                    /* (kept in range: rows come and go) */
-        uint8_t *c = k == SK_SYNTH ? &slv.syn : &slv.fl;
+        uint8_t *c = k == SK_SYNTH ? &slv.syn : k == SK_CARD ? &slv.cd : &slv.fl;
         uint32_t n = slot_count(k);
         if (*c >= n) *c = (uint8_t)(n - 1u);
         return *c;
@@ -153,6 +175,12 @@ static int slot_row(uint32_t k, uint32_t r, char *tag, char *nm)
         sti_label(sti_at(r), tag, nm);
         return 1;
     }
+#if MELODEE_SD
+    if (k == SK_CARD) {
+        card_row_label(r, tag, nm);
+        return 1;
+    }
+#endif
     if (k == SK_PROJECT) {
         int used;
         if (r == (uint32_t)PROJ_TMPL) {
@@ -187,6 +215,10 @@ static void slot_detail(uint32_t k, uint32_t r, int used, char *b)   /* the card
 #endif
     if (k == SK_FLASH)
         sti_line(sti_at(r), b);
+#if MELODEE_SD
+    else if (k == SK_CARD)
+        card_row_line(r, b);
+#endif
     else if (k == SK_PROJECT) {
         int pct = project_free_pct();
         str_cpy(b, used == 2 ? "Starts empty" : r + 1u == (uint32_t)PROJ_TMPL ? (used ? "Saved" : "Empty")
@@ -264,6 +296,10 @@ static void sl_delete(void)
     sti_ask(sti_at(slot_cur(k)));
 }
 static const sheet_row_t SHEET_DELETE[] = {{"Delete", 0, 0, sl_delete, SR_RED}};
+#if MELODEE_SD
+static void sl_card_save(void) { card_save_item(sti_at(slot_cur(SK_FLASH))); }
+static const sheet_row_t SHEET_DELETE_CARD[] = {{"Save to card", 0, 0, sl_card_save, 0}, {"Delete", 0, 0, sl_delete, SR_RED}};
+#endif
 
 /* OCT+ on a slot: its sheet (New song: starts it) */
 static void slot_enter(void)
@@ -276,6 +312,12 @@ static void slot_enter(void)
     r = slot_cur(k);
     if(k==SK_USER && sx_import.count){sysex_import_name(nm);sheet_open("Import SysEx",nm,SHEET_IMPORT,NELEM(SHEET_IMPORT));return;}
     if(slot_bulk(k) && bulk.on){sheet_open("Selected presets","USB SysEx / erase",SHEET_BULK,NELEM(SHEET_BULK));return;}
+#if MELODEE_SD
+    if (k == SK_CARD) {
+        card_enter(r);
+        return;
+    }
+#endif
     if (k == SK_SYNTH || k == SK_FLASH) {               /* a synth, a thing kept: Delete (the room row: nothing) */
         uint32_t it = 0;
         if (!r)
@@ -293,6 +335,12 @@ static void slot_enter(void)
         str_cpy(t + str_len(t), " \xB7 ", 4);
         str_cpy(t + str_len(t), nm, sizeof t - str_len(t));
         slot_detail(k, r, 1, nm);
+#if MELODEE_SD
+        if (k == SK_FLASH && card_item_savable(it)) {   /* (a card in: Save to card first) */
+            sheet_open(t, nm, SHEET_DELETE_CARD, NELEM(SHEET_DELETE_CARD));
+            return;
+        }
+#endif
         sheet_open(t, nm, SHEET_DELETE, NELEM(SHEET_DELETE));
         return;
     }
@@ -349,6 +397,10 @@ static int32_t slot_right(uint32_t k, uint32_t r, uint32_t boot, char *b, uint32
 #endif
     else if (k == SK_FLASH && r)
         sl_kb(b, sti_bytes(sti_at(r)));
+#if MELODEE_SD
+    else if (k == SK_CARD && r)
+        card_row_right(r, b);
+#endif
     return b[0] ? text_w(lf, b) + 10 : 0;
 }
 static void slot_right_draw(int32_t y, const char *b, uint32_t parts, uint16_t c, uint16_t bg)
@@ -371,8 +423,12 @@ static void slot_right_draw(int32_t y, const char *b, uint32_t parts, uint16_t c
  * red, the room rows the theme's */
 static uint16_t slot_tag_c(uint32_t k, uint32_t r, uint16_t c)
 {
-    if ((k == SK_SYNTH || k == SK_FLASH) && !r)
+    if ((k == SK_SYNTH || k == SK_FLASH || k == SK_CARD) && !r)
         return T_THEME;
+#if MELODEE_SD
+    if (k == SK_CARD)
+        return card_row_c(r);
+#endif
 #if MELODEE_MODULES
     if (k == SK_SYNTH)
         return syn_trouble(syn_slot(r)) ? T_REC : c;
@@ -405,7 +461,8 @@ static void slot_draw(void)
           up_gen * 7919u + library_engine() * 104729u + bulk.on * 19u + bulk.anchor * 23u + bulk.end * 29u + sx_import.count * 37u;
     for (r = slv.first; r < slv.first + vis; r++) {
         sig = str_hash(sig + (uint32_t)slot_row(k, r, tag, nm), nm);
-        if (k == SK_SYNTH || k == SK_FLASH) {           /* (their rows change by themselves: loads, room, tracks) */
+        if (k == SK_SYNTH || k == SK_FLASH || k == SK_CARD) {   /* (their rows change by themselves: loads, room, tracks,
+                                                                * a card in or out) */
             slot_detail(k, r, 1, d);
             sig = str_hash(str_hash(sig, d), tag) + slot_tag_c(k, r, 0);
             (void)slot_right(k, r, boot, rt, &parts);

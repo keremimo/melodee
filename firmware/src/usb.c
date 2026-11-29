@@ -268,6 +268,11 @@ static const uint8_t CFG_DESC[] = {
 #endif
 };
 typedef char cfg_len_ok[sizeof CFG_DESC == CFG_LEN ? 1 : -1];
+#if MELODEE_MSC
+#include "usb_msc.c"                                    /* GLO > CARD's USB drive: the descriptors, EP1's packets */
+#else
+#define usb_msc_on 0
+#endif
 static const uint8_t STR0[4] = {4, 3, 0x09, 0x04};
 static const uint8_t STR1[] = {26, 3, 'E', 0, 'l', 0, 'l', 0, 'i', 0, 'c', 0, ' ', 0, 'S', 0, 't', 0, 'u', 0, 'd', 0,
                                'i', 0, 'o', 0};
@@ -298,6 +303,13 @@ static uint16_t ua_cfg_len;
 
 static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
 {
+#if MELODEE_MSC
+    if (usb_msc_on) {
+        if ((wvalue >> 8) == 1) { *d = DEV_DESC_MSC; *l = sizeof DEV_DESC_MSC; return 1; }
+        if ((wvalue >> 8) == 2) { *d = CFG_DESC_MSC; *l = sizeof CFG_DESC_MSC; return 1; }
+        if (wvalue == 0x0303u) { *d = STR3_MSC; *l = sizeof STR3_MSC; return 1; }
+    }
+#endif
     switch (wvalue >> 8) {
     case 1:
 #if MELODEE_USB_AUDIO
@@ -549,6 +561,9 @@ static void ep0_service(void)
             ep1_config();
         else
             sie_wr(S_INTRRX1E, 0);
+#if MELODEE_MSC
+        msc_rx_pend = usb_msc_on;                       /* (look once: a packet may already wait) */
+#endif
         goto ack;
     case 0x8008:
         e0_send(&usb.config, 1, wlength);
@@ -619,6 +634,20 @@ static void ep0_service(void)
         cdc.dtr = s[2] & 1u;
         goto ack;
     case 0x2123:                                        /* SEND_BREAK */
+        goto ack;
+#endif
+#if MELODEE_MSC
+    case 0xA1FE:                                        /* GET_MAX_LUN: one drive, LUN 0 */
+        if (!usb_msc_on)
+            goto stall;
+        e0_send(zero2, 1, wlength);
+        return;
+    case 0x21FF:                                        /* bulk-only mass storage reset */
+        if (!usb_msc_on)
+            goto stall;
+        msi_r = msi_w;
+        msc_tx_n = 0;
+        msc_resets++;
         goto ack;
 #endif
     default:
@@ -927,6 +956,7 @@ static void ep3_tx(void)                                /* <= 63 bytes per packe
 
 static int usb_midi_out_ready(void)
 {
+    if (usb_msc_on) return 0;                           /* (the drive: no MIDI on the bus) */
 #if MELODEE_USB_HOST
     if (uh.on) return uh.run && uh.out_mps;
 #endif
@@ -1003,6 +1033,11 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
         usb.e0_tx = 0;
         usb.has_pend_addr = 0;
         usb.rx_pend = 0;
+#if MELODEE_MSC
+        msi_r = msi_w;
+        msc_tx_n = 0;
+        msc_rx_pend = 0;
+#endif
 #if MELODEE_CDC
         cdc.dtr = 0;
         cdc.e0_rx = 0;
@@ -1015,6 +1050,18 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
     }
     if (it & 0x01u)
         ep0_service();
+#if MELODEE_MSC
+    if (usb_msc_on) {                                   /* the drive: EP1 only */
+        if (usb.config) {
+            if (ir & 0x02u)
+                msc_rx_pend = 1;
+            if (msc_rx_pend)
+                msc_ep1_rx();
+            msc_ep1_tx();
+        }
+        return;
+    }
+#endif
     if (ir & 0x02u)
         usb.rx_pend = 1;
     if (usb.rx_pend)                                    /* not every poll: 3 SIE round trips each */
@@ -1138,7 +1185,7 @@ static int ua_off_apply(uint32_t now_ms)
 /* TIMER5 (main.c), every 250 us at most and nested in the render too: the isochronous endpoints */
 static void ua_service(void)
 {
-    if (usb.up)
+    if (usb.up && !usb_msc_on)
         ua_hw_poll();
 }
 #endif

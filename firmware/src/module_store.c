@@ -143,12 +143,35 @@ gone:
     return s->state = MS_BAD;
 }
 
-/* ---- the pool records: slot k's file in records st_mod_obj(k, 0..), ST_PROJECT_MAX bytes each, the last the rest */
+/* ---- the pool records: slot k's file in records st_mod_obj(k, 0..), ST_PROJECT_MAX bytes each, the last the rest; or
+ * a file on the SD card (card.c: a synth played from the card, slot k bound to it) */
 static uint32_t mod_obj(uint32_t k, uint32_t j) { return st_mod_obj(k, j); }
+#if MELODEE_SD
+static int card_mod_on(uint32_t k);                 /* card.c: slot k is a file on the card */
+static uint32_t card_mod_len(uint32_t k);
+static int card_mod_read(uint32_t k, uint32_t off, void *dst, uint32_t n);
+static void card_mod_drop(uint32_t k);
+static int (*volatile card_rd)(void *dst, uint32_t k, uint32_t off, uint32_t n);   /* card.c card_rd_at (card_mod_read), once a
+                                                    * synth is bound: volatile, never folded into a direct call; its own
+                                                    * signature, so the stack audit binds it to no reader of mod_rd's */
+extern uint32_t _ustack_top[];
+#else
+#define card_mod_on(k) 0
+#define card_mod_drop(k) ((void)0)
+#endif
 /* n bytes of slot k's file at off, from the records mod_open found */
 static int mod_rd(uint32_t k, uint32_t off, void *dst, uint32_t n)
 {
     uint8_t *d = dst;
+#if MELODEE_SD
+    if (card_mod_on(k)) {   /* the card's bus is the panel's: the main loop's (its stack) only, never the audio's or
+                             * TIMER5's (pattern switches read schemas there: they fail for a card synth, as for none).
+                             * Through card_rd, set by the main loop, so the card's code stays out of the audio's SRAM */
+        volatile uint8_t here;
+        uintptr_t a = (uintptr_t)&here;
+        return a >= (uintptr_t)_ustack_lo && a < (uintptr_t)_ustack_top && card_rd ? card_rd(dst, k, off, n) : 1;
+    }
+#endif
     for (uint32_t j, m; n; d += m, off += m, n -= m) {   /* (record j holds the file's bytes from j x ST_PROJECT_MAX) */
         j = off / ST_PROJECT_MAX;
         m = (j + 1u) * ST_PROJECT_MAX - off;
@@ -166,6 +189,14 @@ static uint32_t mod_open(uint32_t k)                /* slot k's records for mod_
     mod_slot_t *s = &mods[k];
     uint32_t len = 0, j;
     mod_win_drop(k);
+#if MELODEE_SD
+    if (card_mod_on(k)) {                           /* (a file on the card: its length, read through card.c) */
+        s->parts = 0;
+        mod_rd_slot = k;
+        mod_pread = mod_rd;
+        return card_mod_len(k);
+    }
+#endif
     for (j = 0; j < MOD_RECS; j++) {                /* (a record short of ST_PROJECT_MAX is the last) */
         int copy = st_current(mod_obj(k, j), &h);
         if (copy < 0)
@@ -539,6 +570,11 @@ static int mod_put_begin(uint32_t k, uint32_t len)
     mod_up_slot = 0xFFu;
     if (k >= NMOD || len < MOD3_HEAD + sizeof(mod_desc_v3) || len > MOD_FILE_MAX)
         return -1;
+    if (card_mod_on(k)) {                           /* (a slot playing a card's file: let go of it first) */
+        mod_unregister(k, 0);
+        memset(&mods[k], 0, sizeof mods[k]);
+        card_mod_drop(k);
+    }
     mod_up_len = len;
     int rc = st_stream_begin(&mod_up, mod_obj(k, 0), mod_up_rec(0));
     if (!rc) {
@@ -666,6 +702,10 @@ static int mod_delete(uint32_t k)
     mod_win_drop(k);
     sch_win_drop(k);                                /* (its schema's pages and presets with it, as mod_catalog) */
     sch_gen++;
+    if (card_mod_on(k)) {                           /* (a card's file: the slot let go of it, the file stays) */
+        card_mod_drop(k);
+        return 0;
+    }
     for (uint32_t j = MOD_RECS; j-- > 1u;)          /* (the rest first: a cut leaves a first record, a bad file) */
         if (st_exists(mod_obj(k, j)))
             (void)st_project_delete(mod_obj(k, j));

@@ -98,6 +98,10 @@ static void sti_make(void)
     for (uint32_t k = 0; k < NMOD; k++) {
         if (!mods[k].len)
             continue;
+#if MELODEE_SD
+        if (card_mod_on(k))
+            continue;                                   /* (a synth played from the card: the card's, not the flash's) */
+#endif
         s = 0;
 #ifdef MODULE_STORE
         for (uint32_t j = 0; j < MOD_RECS; j++)
@@ -214,7 +218,14 @@ static void sti_line(uint32_t it, char *b)              /* the card's line (a sh
         return;
     }
 }
-static int sti_erasable(uint32_t it) { return it >> 8 != STI_FREE && it >> 8 != STI_SYSTEM; }
+static int sti_erasable(uint32_t it)
+{
+#if MELODEE_SD
+    if (it >> 8 == STI_SYNTH && card_mod_on(it & 0xFFu))
+        return 0;                                       /* (played from the card: GLO > CARD has its file) */
+#endif
+    return it >> 8 != STI_FREE && it >> 8 != STI_SYSTEM;
+}
 
 /* ---- deletion: a question first (ui_draw.c confirm_text: CF_DEL_ITEM; projects: PROJECT's own CF_ERASE_PROJ) */
 static uint32_t sti_parts_of(uint32_t it)               /* the tracks a synth or kit deleted would leave silent */

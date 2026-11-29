@@ -19,6 +19,9 @@ enum { RES_ENGINE0, RES_NOTE_HISTORY = RES_ENGINE0 + NPART, RES_FX0,
        RES_KIT_STAGE,                                 /* .. the take encoded, until it is written (rec_store.c) */
 #endif
        RES_PUNCH,
+#if MELODEE_MSC
+       RES_CARD_DRIVE,                                /* GLO > CARD's USB drive (card.c): the card's read ring and write queue */
+#endif
 #if MELODEE_MODULES
        RES_MODULE0,                                   /* the synth modules' code + data (eng_module.c), NMOD of them */
        RES_MODULE_END = RES_MODULE0 + NMOD - 1u,

@@ -50,6 +50,14 @@ static const menu_credit_t MENU_CREDITS[] = {
     {"https://github.com/w0ts/optimist", MC_URL},
     {"", MC_TEXT},
 #endif
+#if MELODEE_SD
+    {"M-CARD / SD CARD", MC_TITLE},
+    {"Julius Vitkauskas, Charles Vestal / MPL-2.0", MC_TEXT},
+    {"https://github.com/jvitkauskas/m-card", MC_URL},
+    {"FatFs: ChaN / BSD-1-Clause style", MC_TEXT},
+    {"http://elm-chan.org/fsw/ff/", MC_URL},
+    {"", MC_TEXT},
+#endif
     {"FELUCCA / UPSTREAM", MC_TITLE},                  /* Melodee is a modified Felucca */
     {"H\xFCgelton Instruments, Leo Kuroshita / GPL-3.0", MC_TEXT},
     {"https://github.com/hugelton/Felucca", MC_URL},

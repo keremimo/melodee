@@ -423,6 +423,10 @@ static void fm1_main(void)
         wire_release();                                 /* last turn's jobs are done with the scratch */
         fm1_wdt_feed();
         pattern_poll();
+#if MELODEE_SD
+        card_poll(fm1_ms);                              /* the m-card's card: looked for, mounted, asked after; before
+                                                         * mod_service (a card's synths bound first) */
+#endif
 #ifdef MODULE_STORE
         mod_service(fm1_ms);                            /* synth modules: the used ones in SRAM, the idle ones out */
 #endif
