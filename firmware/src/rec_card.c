@@ -47,6 +47,15 @@
 _Static_assert(RCD_TH >= 128u && REC_CW >= 4096u, "a card take's stage");
 static uint32_t rcd_stage_n(void) { return RCD_TH + REC_CW; }
 
+/* a pad's file as runs of the card's sectors (rck_load, FatFs's fast seek map): read by the stream in SPI1's
+ * interrupt (sd.c sd_app_*), no FatFs while a hit plays. nrun 0: the file in more pieces (read through FatFs) */
+#if defined(FM1_IRQ_TARGET) && SD_AHEAD_N
+#define RCD_STREAM 1
+#else
+#define RCD_STREAM 0                             /* (a host build: FatFs reads alone) */
+#endif
+#define RCK_RUNS 6u
+typedef struct { uint32_t lba[RCK_RUNS], n[RCK_RUNS]; uint32_t nrun; } rck_run_t;
 static struct {
     FIL f[MOD3_RING_N];                          /* each ring's file (open while req[k]) */
     FIL tf;                                      /* the take's (and rck_load's while none goes on) */
@@ -63,7 +72,13 @@ static struct {
     uint32_t shrunk;                            /* rings given less than 8 KB (synths held the RAM) */
     uint32_t open_max, read_max;                 /* the slowest open (a claim answered) and read, us */
     uint8_t take, hooked, claimed;
+    const rck_run_t *run[MOD3_RING_N];           /* each ring's file as sector runs (0: through FatFs) */
+    uint8_t sk;                                  /* the ring the card's stream reads for (MOD3_RING_N: none) */
+    uint32_t ssec, staken;                       /* .. the file's sector it gives next; blocks it gave since opened */
+    uint32_t streamed, switches, busy;           /* blocks the stream gave; streams opened for another ring; takes
+                                                  * that found no block in yet (the card still on its way) */
 } rcd __attribute__((section(".pool")));
+static uint8_t rcd_blk[512] __attribute__((aligned(4), section(".pool")));   /* a streamed block, on its way to a ring */
 
 /* the card kit slots */
 static struct {
@@ -73,6 +88,7 @@ static struct {
     FIL *tpl;                                    /* its pads' files as opened at load (MOD3_RPAD, before the heads in
                                                   * the same RAM): a hit copies one, no folder walk */
     uint32_t tpl_ok;                             /* .. the pads whose copy is there (a bit each) */
+    rck_run_t *runs;                             /* .. their sectors (MOD3_RPAD, after the copies) */
 } rck[MOD3_NCKIT] __attribute__((section(".pool")));
 static struct {
     char name[RCK_NAME];                         /* rck_listed's answer */
@@ -195,6 +211,28 @@ static void rck_drop(uint32_t c)
     rck[c].bytes = 0;
     rck[c].tpl = 0;
     rck[c].tpl_ok = 0;
+    rck[c].runs = 0;
+}
+/* f (open, at its start) as sector runs into *u: nrun 0 when it is in more than RCK_RUNS pieces */
+static void rck_map(FIL *f, rck_run_t *u)
+{
+    u->nrun = 0;
+#if RCD_STREAM
+    DWORD tbl[2u + 2u * RCK_RUNS];
+    FATFS *fs = f->obj.fs;
+    tbl[0] = sizeof tbl / sizeof tbl[0];
+    f->cltbl = tbl;
+    if (f_lseek(f, CREATE_LINKMAP) == FR_OK)
+        for (uint32_t i = 1; tbl[i] && u->nrun < RCK_RUNS; i += 2) {
+            u->n[u->nrun] = tbl[i] * fs->csize;
+            u->lba[u->nrun] = (uint32_t)(fs->database + (LBA_t)fs->csize * (tbl[i + 1] - 2u));
+            u->nrun++;
+        }
+    f->cltbl = 0;
+    (void)f_lseek(f, 0);
+#else
+    (void)f;
+#endif
 }
 /* slot c's heads read from its folder (none there: missing, silent). 0, -1 no RAM for them */
 static int rck_load(uint32_t c)
@@ -218,16 +256,19 @@ static int rck_load(uint32_t c)
     }
     rck[c].missing = 0;
     if (!total) return 0;
-    mem = rcd_alloc_data(RES_CARD_KIT0 + c, total + MOD3_RPAD * sizeof(FIL));
+    mem = rcd_alloc_data(RES_CARD_KIT0 + c, total + MOD3_RPAD * (sizeof(FIL) + sizeof(rck_run_t)));
     if (!mem) { rcd.short_ram++; return -1; }
     FIL *tpl = (FIL *)(void *)mem;
-    memset(tpl, 0, MOD3_RPAD * sizeof(FIL));
+    memset(tpl, 0, MOD3_RPAD * (sizeof(FIL) + sizeof(rck_run_t)));
     mem += MOD3_RPAD * sizeof(FIL);
+    rck_run_t *runs = (rck_run_t *)(void *)mem;
+    mem += MOD3_RPAD * sizeof(rck_run_t);
     for (uint32_t k = 0; k < MOD3_RPAD; k++) {
         UINT got = 0;
         if (!len[k]) continue;
         rck_path(p, rck[c].name, (int32_t)k);
-        if (f_open(f, p, FA_READ) != FR_OK || f_read(f, mem + off, len[k], &got) != FR_OK || got != len[k]) {
+        if (f_open(f, p, FA_READ) != FR_OK || (rck_map(f, &runs[k]), 0) ||
+            f_read(f, mem + off, len[k], &got) != FR_OK || got != len[k]) {
             (void)f_close(f);
             total -= len[k];
             len[k] = 0;
@@ -241,6 +282,7 @@ static int rck_load(uint32_t c)
     }
     rck[c].bytes = total;
     rck[c].tpl = tpl;
+    rck[c].runs = runs;
     rec_gen++;
     __asm__ volatile("" ::: "memory");
     for (uint32_t k = 0, at = 0; k < MOD3_RPAD; at += len[k], k++) {
@@ -340,10 +382,18 @@ static int rck_delete(uint32_t c)
 }
 
 /* ---- playing: the rings ---- */
+static void rcd_unstream(void)                   /* the card's stream let go (its blocks read ahead dropped) */
+{
+#if RCD_STREAM
+    if (rcd.sk) { (void)sd_app_close(); rcd.sk = 0; }
+#endif
+}
 static void rcd_close(uint32_t k)
 {
     if (rcd.req[k]) { rcd.last_wr = rec_rings->r[k].wr; (void)f_close(&rcd.f[k]); }
+    if (rcd.sk == k + 1u) rcd_unstream();
     rcd.req[k] = 0;
+    rcd.run[k] = 0;
 }
 /* the card gone (taken out, unmounted, the computer's): every file let go, every ring unanswered (the hits fade); the
  * heads in RAM stay (rck_mounted reads them again) */
@@ -351,8 +401,10 @@ static void rcd_lost(void)
 {
     for (uint32_t k = 0; k < MOD3_RING_N; k++) {
         rcd.req[k] = 0;                          /* (the volume is gone: nothing to close) */
+        rcd.run[k] = 0;
         rec_rings->r[k].ack = 0;
     }
+    rcd_unstream();
     if (rcd.take) { rcd.take = 0; rcd.tn = 0; }
     rckl.gen = 0;
 }
@@ -415,6 +467,7 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
             if (size > from && f_lseek(&rcd.f[k], (FSIZE_t)from * 8u) == FR_OK) {
                 end = size - from;
                 rcd.req[k] = q;
+                rcd.run[k] = RCD_STREAM && rck[c].runs && rck[c].runs[pad].nrun ? &rck[c].runs[pad] : 0;
                 rcd.from[k] = from;
                 rcd.opens++;
             } else {
@@ -429,7 +482,60 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
     __asm__ volatile("" ::: "memory");
     r->ack = q;
 }
-/* ring k topped up by one chunk: 1 it took slices (or changed), 0 nothing to do */
+#if RCD_STREAM
+#define RCD_FIRST_US 2000u                       /* a stream just opened: its first block waited for this long (the card
+                                                  * answers in a ms or two), so a fresh hit isn't left a whole pass */
+/* ring k's next block from the card's stream (one open at a time, read ahead in SPI1's interrupt): 1 slices given,
+ * 0 no room for a block's, 2 the block not in yet (the card still on its way: the pass ends, the stream reads on),
+ * -1 the stream failed (the ring goes on through FatFs) */
+static int rcd_stream(uint32_t k)
+{
+    mod_ring_v3 *r = &rec_rings->r[k];
+    const rck_run_t *u = rcd.run[k];
+    uint32_t wr = r->wr, m = r->mask, left = r->end - wr, room = m + 1u - (wr - r->rd);
+    uint32_t pos = (rcd.from[k] + wr) * 8u, sec = pos / 512u, skip = pos % 512u, n = (512u - skip) / 8u, wait = 0;
+    if (!left)
+        return 0;
+    if (n > left)
+        n = left;
+    if (room < n)
+        return 0;                                /* (a block's slices whole: the stream goes on from its end) */
+    if (rcd.sk != k + 1u || rcd.ssec != sec) {
+        uint32_t i = 0, at = sec;
+        while (i < u->nrun && at >= u->n[i]) at -= u->n[i++];
+        if (i == u->nrun)
+            return -1;
+        if (rcd.sk && rcd.sk != k + 1u) rcd.switches++;
+        rcd_unstream();
+        if (sd_app_open_run(u->lba[i] + at, u->n[i] - at))
+            return -1;
+        rcd.sk = (uint8_t)(k + 1u);
+        rcd.ssec = sec;
+        rcd.staken = 0;
+        wait = RCD_FIRST_US;
+    }
+    uint32_t t0 = RCD_US();
+    int rc = sd_app_next(rcd_blk, wait);
+    if (RCD_US() - t0 > rcd.read_max) rcd.read_max = RCD_US() - t0;
+    if (rc == SD_E_BUSY) { rcd.busy++; return 2; }
+    if (rc == SD_E_RANGE) { rcd_unstream(); return 1; }   /* (the run read: the next opens the file's next run) */
+    if (rc) { rcd_unstream(); rcd.fails++; return -1; }
+    const uint32_t *b = (const uint32_t *)(const void *)(rcd_blk + skip);
+    for (uint32_t j = 0; j < n; j++) {
+        uint32_t at = (wr + j) & m;
+        r->buf[2u * at] = b[2u * j];
+        r->buf[2u * at + 1u] = b[2u * j + 1u];
+    }
+    __asm__ volatile("" ::: "memory");
+    r->wr = wr + n;
+    rcd.kb += n * 8u;
+    rcd.ssec++;
+    rcd.staken++;
+    rcd.streamed++;
+    return 1;
+}
+#endif
+/* ring k topped up by one chunk: 1 it took slices (or changed), 0 nothing to do, 2 the stream's block not in yet */
 static int rcd_ring(uint32_t k, uint32_t now)
 {
     mod_ring_v3 *r = &rec_rings->r[k];
@@ -448,6 +554,15 @@ static int rcd_ring(uint32_t k, uint32_t now)
     }
     if (rcd.req[k] != q)
         return 0;                                /* (its file did not open) */
+#if RCD_STREAM
+    if (rcd.run[k]) {
+        int g = rcd_stream(k);
+        if (g >= 0)
+            return g;
+        rcd.run[k] = 0;                          /* (through FatFs from here, where the ring stands) */
+        if (f_lseek(&rcd.f[k], (FSIZE_t)(rcd.from[k] + r->wr) * 8u) != FR_OK) { rcd_close(k); return 0; }
+    }
+#endif
     uint32_t wr = r->wr, rd = r->rd, m = r->mask, n = m + 1u - (wr - rd), at = wr & m, left = r->end - wr;
     if (n > left) n = left;
     if (n > m + 1u - at) n = m + 1u - at;
@@ -505,7 +620,18 @@ static void rcd_serve(uint32_t us, uint32_t now)
             if (fill < bf) bf = fill, best = k;
         }
         if (best == MOD3_RING_N) break;
-        if (!rcd_ring(best, now)) done |= (uint8_t)(1u << best);
+#if RCD_STREAM
+        if (rcd.sk && best != rcd.sk - 1u && !(done >> (rcd.sk - 1u) & 1u)) {   /* the stream's ring kept on, unless
+                                                  * another runs low while it holds half and the stream gave 8 blocks */
+            const mod_ring_v3 *c = &rec_rings->r[rcd.sk - 1u];
+            if (c->req && c->req == c->ack &&
+                !(bf < (rec_rings->r[best].mask + 1u) / 4u && c->wr - c->rd > (c->mask + 1u) / 2u && rcd.staken >= 8u))
+                best = rcd.sk - 1u;
+        }
+#endif
+        int g = rcd_ring(best, now);
+        if (g == 2) break;                       /* (the card on its way: the interrupt reads on meanwhile) */
+        if (!g) done |= (uint8_t)(1u << best);
         fm1_wdt_feed();
     }
     rcd.svc_n++;
@@ -537,7 +663,7 @@ static void rcd_poll(uint32_t now)
     rcd_serve(RCD_BUDGET_MS * 1000u, now);
 }
 
-/* editor command 95 (tools/card_stats.py): the rings' counters into v (21 of them); reset: the longest wait, after */
+/* editor command 95 (tools/card_stats.py): the rings' counters into v (29 of them); reset: the longest wait, after */
 static uint32_t rcd_stats(uint32_t *v, int reset)
 {
     uint32_t n = 0;
@@ -552,8 +678,14 @@ static uint32_t rcd_stats(uint32_t *v, int reset)
     v[12] = v[13] = v[14] = v[15] = v[16] = 0;                /* (a host build: no card driver) */
 #endif
     v[17] = rcd.last_size; v[18] = rcd.last_from; v[19] = rcd.last_wr; v[20] = rcd.shrunk;
+    v[21] = rcd.streamed; v[22] = rcd.switches; v[23] = rcd.busy;
+#if RCD_STREAM
+    sd_ahead_counts(v + 24);                     /* (interrupts, blocks, runs, runs ended badly, stale interrupts) */
+#else
+    v[24] = v[25] = v[26] = v[27] = v[28] = 0;
+#endif
     if (reset) rcd.gap_max = rcd.open_max = rcd.read_max = 0;
-    return 21u;
+    return 29u;
 }
 /* ---- recording: a take into a card kit's pad (rec_store.c) ---- */
 static uint8_t *rcd_cw(void) { return rcd.stage + RCD_TH; }

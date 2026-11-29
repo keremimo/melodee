@@ -26,7 +26,10 @@ static void lcd_spin(uint32_t n)
  * the card's in this path (the crash screen's, kept in SRAM) */
 #if MELODEE_SD
 static void sd_wake(uint32_t lcd_baud);
+static void sd_bus_lend(void);
 #define LCD_SD_PARK() fm1_sd_park() /* D/C high between transfers: the selected card's DO idles high (fm1_sd_hw.h) */
+#define LCD_SD_LEND() sd_bus_lend() /* a card stream left open (a ring's, sd.c sd_app_*): its side ended, its blocks read
+                                     * ahead kept, opened again after them at its next take */
 /* A card kit's pads stream from the card while the screen draws (rec_card.c): a transfer longer than LCD_BAND bytes
  * goes out in bands of whole rows, each its own window, and between two bands (the bus the card's for a moment) the
  * card's rings are served (lcd_svc), so a hit's ring waits a band (~2.7 ms at 12 MHz), never a whole frame. Only while
@@ -38,6 +41,7 @@ static uint8_t lcd_svc_on;
 static void lcd_svc(void);
 #else
 #define LCD_SD_PARK() ((void)0)
+#define LCD_SD_LEND() ((void)0)
 #endif
 static void lcd_sync(void)          /* finish the running transfer (before touching its buffer) */
 {
@@ -51,6 +55,7 @@ static void lcd_sync(void)          /* finish the running transfer (before touch
 static void lcd_cmd(uint8_t c)
 {
     lcd_sync();
+    LCD_SD_LEND();
     fm1_lcd_send_cmd(c);
     fm1_lcd_wait();
     fm1_lcd_deselect();
@@ -62,6 +67,7 @@ static void lcd_data(const void *p, uint32_t n)
     if (!n)
         return;                    /* SPI_CNT = 0 never completes */
     lcd_sync();
+    LCD_SD_LEND();
     fm1_lcd_send_data(p, n);
     lcd_busy = 1;                  /* completed by lcd_sync */
 }
