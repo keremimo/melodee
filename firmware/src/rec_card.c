@@ -483,12 +483,13 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
     r->ack = q;
 }
 #if RCD_STREAM
+#define RCD_WAIT_US 1500u                        /* a ring under half: a block waited for this long at most */
 #define RCD_FIRST_US 2000u                       /* a stream just opened: its first block waited for this long (the card
                                                   * answers in a ms or two), so a fresh hit isn't left a whole pass */
 /* ring k's next block from the card's stream (one open at a time, read ahead in SPI1's interrupt): 1 slices given,
  * 0 no room for a block's, 2 the block not in yet (the card still on its way: the pass ends, the stream reads on),
  * -1 the stream failed (the ring goes on through FatFs) */
-static int rcd_stream(uint32_t k)
+static int rcd_stream(uint32_t k, uint32_t rem)
 {
     mod_ring_v3 *r = &rec_rings->r[k];
     const rck_run_t *u = rcd.run[k];
@@ -514,6 +515,10 @@ static int rcd_stream(uint32_t k)
         rcd.staken = 0;
         wait = RCD_FIRST_US;
     }
+    if (wr - r->rd < (m + 1u) / 2u && wait < rem)   /* (a ring under half: the next block waited for, in the pass's
+                                                  * time left; a BUSY at once gave the pass up with the slots the
+                                                  * interrupt had, 4 blocks a main loop, short of four dense rings) */
+        wait = rem < RCD_WAIT_US ? rem : RCD_WAIT_US;
     uint32_t t0 = RCD_US();
     int rc = sd_app_next(rcd_blk, wait);
     if (RCD_US() - t0 > rcd.read_max) rcd.read_max = RCD_US() - t0;
@@ -536,7 +541,7 @@ static int rcd_stream(uint32_t k)
 }
 #endif
 /* ring k topped up by one chunk: 1 it took slices (or changed), 0 nothing to do, 2 the stream's block not in yet */
-static int rcd_ring(uint32_t k, uint32_t now)
+static int rcd_ring(uint32_t k, uint32_t now, uint32_t rem)
 {
     mod_ring_v3 *r = &rec_rings->r[k];
     uint32_t q = r->req;
@@ -556,7 +561,7 @@ static int rcd_ring(uint32_t k, uint32_t now)
         return 0;                                /* (its file did not open) */
 #if RCD_STREAM
     if (rcd.run[k]) {
-        int g = rcd_stream(k);
+        int g = rcd_stream(k, rem);
         if (g >= 0)
             return g;
         rcd.run[k] = 0;                          /* (through FatFs from here, where the ring stands) */
@@ -610,26 +615,30 @@ static void rcd_serve(uint32_t us, uint32_t now)
     if (!card_ready())
         return;
     uint8_t done = 0;                            /* (rings with nothing to do this service) */
-    while (RCD_US() - t0 <= us) {                /* one step at a time, the emptiest ring first (a claim to answer:
-                                                  * after any ring under a quarter full) */
+    while (RCD_US() - t0 <= us) {                /* one step at a time, the emptiest ring first (a claim to answer
+                                                  * before any) */
         uint32_t best = MOD3_RING_N, bf = ~0u;
         for (uint32_t k = 0; k < MOD3_RING_N; k++) {
             const mod_ring_v3 *r = &rec_rings->r[k];
             if ((done >> k & 1u) || !r->req) continue;
-            uint32_t fill = r->req != r->ack ? (r->mask + 1u) / 4u : r->wr - r->rd;
+            uint32_t fill = r->req != r->ack ? 0u : r->wr - r->rd;   /* (a claim first: answering it reads nothing yet) */
             if (fill < bf) bf = fill, best = k;
         }
         if (best == MOD3_RING_N) break;
 #if RCD_STREAM
-        if (rcd.sk && best != rcd.sk - 1u && !(done >> (rcd.sk - 1u) & 1u)) {   /* the stream's ring kept on, unless
-                                                  * another runs low while it holds half and the stream gave 8 blocks */
+        const mod_ring_v3 *b = &rec_rings->r[best];
+        if (rcd.sk && best != rcd.sk - 1u && b->req == b->ack && !(done >> (rcd.sk - 1u) & 1u)) {   /* the stream's
+                                                  * ring kept on (a switch costs the card a restart), unless another
+                                                  * runs under a quarter, emptier, and the stream gave 4 blocks; a
+                                                  * claim is always answered first (its head runs out in ~27 ms) */
             const mod_ring_v3 *c = &rec_rings->r[rcd.sk - 1u];
             if (c->req && c->req == c->ack &&
-                !(bf < (rec_rings->r[best].mask + 1u) / 4u && c->wr - c->rd > (c->mask + 1u) / 2u && rcd.staken >= 8u))
+                !(bf < (b->mask + 1u) / 4u && bf < c->wr - c->rd && rcd.staken >= 4u))
                 best = rcd.sk - 1u;
         }
 #endif
-        int g = rcd_ring(best, now);
+        uint32_t el = RCD_US() - t0;
+        int g = rcd_ring(best, now, el < us ? us - el : 0u);
         if (g == 2) break;                       /* (the card on its way: the interrupt reads on meanwhile) */
         if (!g) done |= (uint8_t)(1u << best);
         fm1_wdt_feed();
