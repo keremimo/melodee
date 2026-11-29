@@ -461,7 +461,8 @@ static int rcd_ring(uint32_t k, uint32_t now)
     rcd.kb += n * 8u;
     return 1;
 }
-/* a ring wants the card: a claim to answer, or one half empty with more in its file (rcd.claimed: any claim) */
+/* a ring wants the card: a claim to answer, or 1 KB of room with more in its file, so rings stay near full through a
+ * main-loop stall (rcd.claimed: any claim) */
 static int rcd_wants(void)
 {
     int want = 0;
@@ -472,7 +473,7 @@ static int rcd_wants(void)
         if (!q) continue;
         rcd.claimed = 1;
         if (q != r->ack) want = 1;
-        else if (rcd.req[k] == q && r->wr < r->end && r->wr - r->rd <= (r->mask + 1u) / 2u) want = 1;
+        else if (rcd.req[k] == q && r->wr < r->end && r->mask + 1u - (r->wr - r->rd) >= RCD_CHUNK / 2u) want = 1;
     }
     return want;
 }
