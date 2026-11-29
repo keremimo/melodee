@@ -168,6 +168,9 @@ static void sec_chip(uint32_t i, char *b, uint32_t n);
 static int sec_map_on(void);
 static void sound_name(const track_t *t, char *b);
 static int ptc_on(void);                                /* ui_patterns.c */
+#if REC_TAKES
+static void ped_question(uint32_t a, char *q, char *b);   /* rec_edit_ui.c: Edit pad's question */
+#endif
 static void head_chip_text(char *b)
 {
     const page_t *pg = cur_page();
@@ -1192,6 +1195,9 @@ static void confirm_text(char *a, char *b)
         break;
 #endif
 #if REC_TAKES
+    case CF_PAD_EDIT:                                   /* Edit pad: a change written into the recording */
+        ped_question(k, a, b);
+        break;
     case CF_DEL_KIT:                                    /* Record kit's sheet: a recorded kit, all its takes */
         str_cpy(a, "DELETE KIT 1?", 24);
         a[11] = (char)('1' + k % MOD3_NREC);

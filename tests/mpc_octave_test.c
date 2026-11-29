@@ -209,12 +209,13 @@ static void drum_pads(void)
                         if (n == MPC_PAD_NOTES[k][p]) want = kit >= DK_USER0 ? 60u + p : notes[kit == DK_909][p];   /* (SAMPLER: C4 ..) */
                     assert(midi_map(t, n) == want);
                 }
-                /* Native keys retain their chromatic drum map and bank octave; a user kit: C4 .. D#5 (keys 7 .. 22) are
-                 * pads 1..16 on their own notes, the rest silent, at any octave. */
-                for (uint32_t key = 0; key < 27u; key++) {
-                    uint32_t want = (uint32_t)clamp(29 + 12 * oct + (int32_t)key, 0, 127);
+                /* Native keys retain their chromatic drum map and bank octave; a user kit: the white keys F3 .. G5 are
+                 * pads 1..16 on their own notes (C4 + n), the black ones silent, at any octave. */
+                for (uint32_t key = 0, w = 0; key < 27u; key++) {
+                    uint32_t want = (uint32_t)clamp(29 + 12 * oct + (int32_t)key, 0, 127), white = 0x0AD5u >> (key % 12u) & 1u;
                     if (kit >= DK_USER0)
-                        want = key >= 7u && key <= 22u ? 53u + key : KB_SILENT;
+                        want = white ? 60u + w : KB_SILENT;
+                    w += white;
                     assert(kb_map(t, key) == want);
                 }
             }

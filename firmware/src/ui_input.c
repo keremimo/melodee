@@ -2395,6 +2395,8 @@ static void ui_confirm_accept(void)
         card_delete_row(ui.confirm_trk);
 #endif
 #if REC_TAKES
+    } else if (kind == CF_PAD_EDIT) {
+        ped_answer(ui.confirm_trk);
     } else if (kind == CF_DEL_KIT) {
         kit_rec_delete(ui.confirm_trk % (MOD3_NREC + MOD3_NCKIT));
 #endif

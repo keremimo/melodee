@@ -302,6 +302,7 @@ static uint32_t head_ms(uint32_t c, uint32_t pad)   /* slot c's pad's head in RA
     return n * 1000u / (H->inc == 32768u ? FS : FS / 2u);
 }
 
+#ifndef CARD_RING_LIB                             /* (kit_edit_test.c: this file's card and helpers, its own main) */
 int main(void)
 {
     static uint8_t stage[FS * 4u];
@@ -617,3 +618,4 @@ int main(void)
     printf("CARD RING: all checks ok\n");
     return 0;
 }
+#endif

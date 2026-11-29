@@ -28,7 +28,8 @@ static const uint16_t TK_PAD[DRK_NPAD][2] = {{4700, 4000}, {4800, 6000}, {4700, 
 
 static struct {
     dke_t e;
-    uint32_t slot, pad, half, room, off;             /* the record, its pad, at 22.05 kHz; its room, the next byte */
+    uint32_t slot, pad, half, room, off, hb;         /* the record, its pad, at 22.05 kHz; its room, the next byte, the
+                                                      * header's bytes (the slices after it) */
     uint32_t fed, kept, peak, loud, wpos;            /* samples fed, staged; the largest; the last loud one's end; the
                                                       * samples the slices written so far hold */
     uint32_t ns, np, hn;                             /* staged samples, words waiting, the half-band's inputs */
@@ -58,7 +59,7 @@ static TK_SIZE int tk_encode(int end)
     if (end) for (uint32_t i = 0; i < 64u; i++) tk.x[tk.ns + i] = 0;
     for (;;) {
         uint32_t take = dke_step(&tk.e, tk.x + at, tk.ns - at, end, tk.page + tk.np, (TK_PAGE - tk.np) / 2u);
-        tk.np = 2u * (tk.e.o.bytes / 8u) - 2u * ((tk.off - DRK_PAD_BYTES) / 8u);
+        tk.np = 2u * (tk.e.o.bytes / 8u) - 2u * ((tk.off - tk.hb) / 8u);
         at += take;
         if (tk.np == TK_PAGE && tk_flush()) return -1;
         if (!take || at >= tk.ns) break;
@@ -92,7 +93,7 @@ static TK_SIZE void tk_begin(uint32_t slot, uint32_t pad, uint32_t room, uint32_
     memset(&tk, 0, sizeof tk);
     dke_begin(&tk.e, card ? TK_SNR_CARD : TK_SNR, 0);
     tk.slot = slot; tk.pad = pad; tk.half = card ? 0u : (uint32_t)tk_low(pad); tk.room = room;
-    tk.off = DRK_PAD_BYTES;                          /* (the header: last, tk_end) */
+    tk.off = tk.hb = DRK_PAD_BYTES;                  /* (the header: last, tk_end) */
     tk.on = 1;
 }
 /* n more samples: KM_NONE while it goes on, KM_ROOM once the store is full, KM_FLASH a write failed */

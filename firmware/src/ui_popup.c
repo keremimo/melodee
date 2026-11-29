@@ -54,6 +54,11 @@ static int track_create_to(uint32_t k);
 static void kit_rec_open(void);                         /* rec_ui.c */
 static void kit_rec_poll(void);
 static void kit_rec_delete(uint32_t u);
+static int ped_sheet_is(const sheet_row_t *r);         /* rec_edit_ui.c: Edit pad's sheet, its strip over the card */
+static uint32_t ped_sig(void);
+static void ped_wave_draw(int32_t y, int32_t h);
+static void ped_question(uint32_t a, char *q, char *b);
+static void ped_answer(uint32_t a);
 static int kit_rec_play(void);
 #define KIT_ROW , {"Record kit\x85", 0, 0, kit_rec_open, 0}   /* the last row: a kit that records its pads only */
 #else
@@ -747,6 +752,10 @@ static void sheet_draw(void)
 {
     uint32_t i, vis = pop.n < POP_VIS ? pop.n : POP_VIS, first, sig = str_hash(str_hash(pop.sel * 7u + pop.n * 131u + ux.gen * 977u + ux.pal * 31u, pop.title), pop.sub);
     char v[20];
+#if REC_TAKES
+    int wave = ped_sheet_is(pop.rows);                  /* (Edit pad: three rows under its take's strip) */
+    if (wave) { vis = 3u; sig = sig * 31u + ped_sig(); }
+#endif
     for (i = 0; i < pop.n; i++)
         if (pop.rows[i].value) {
             pop.rows[i].value(v);
@@ -757,6 +766,10 @@ static void sheet_draw(void)
     pop.sig = sig;
     first = (uint32_t)clamp((int32_t)pop.sel - (int32_t)vis / 2, 0, (int32_t)(pop.n - vis));
     pop_card(POP_ROW + (int32_t)vis * POP_ROW + 4, pop.title, pop.sub, first, vis, sheet_row);
+#if REC_TAKES
+    if (wave)
+        ped_wave_draw(H_HEAD + 2, 238 - ((int32_t)vis * POP_ROW + 4 + pop_title_h(pop.title, pop.sub)) - 4 - (H_HEAD + 2));
+#endif
 }
 static void pick_draw(void)
 {

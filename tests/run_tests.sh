@@ -707,6 +707,8 @@ if sound && [ $TABLES = 1 ]; then
         kit_take_test -O2 -DMELODEE_USB_AUDIO=1 $FW -- "$OUT/kit_take_test" build/kit_take_demo
     t "CARD RECORDS: card kits (folders on the card, heads in RAM), rings bit-exact, underrun fades, reclaim, LRU slots, missing kit, KIT knob, Keys edit + 8 keys" \
         card_ring_test -O2 -DMELODEE_USB_AUDIO=1 $FW
+    t "PAD EDIT: decoder == player from any checkpoint, SAVE header only, NORM, REVERSE/FADE/CROP/CHOP flash + card, failed job keeps old record" \
+        kit_edit_test -O2 -DMELODEE_USB_AUDIO=1 $FW
     t "RECORD KIT SOURCE: track/Master tap == USB stems/mix, output unchanged, mute, armed/cued/now start, stop rules" \
         take_source_test -O2 $FW
     t "FM6: the DX7's algorithms, pitch, levels, envelopes, modulation; DC, clipping, macros, patches, voices, cost, demos" \
