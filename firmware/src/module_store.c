@@ -489,22 +489,33 @@ static void mod_boot(void)
         (void)mod_catalog(k);
 }
 
-/* ---- lazy loading (main loop): a part, a song section or a pattern's sound on slot k's engine */
+/* ---- lazy loading (main loop): only what plays, or is about to. A part's engine (its asked one too); each track's
+ * pattern and its queued one; SONG's section playing and the next one (armed: its first). Every other pattern's or
+ * section's synth stays where it is kept (the pool, the card) until its turn comes: a part asked to switch keeps its
+ * old engine until the module is in (mod_waiting), so a cold one comes in late rather than all of them sitting in
+ * SRAM. A sound of id 0 on a track with sounds is the track's own (RES_SONG_BASE) */
+static int mod_snd_is(uint32_t t, uint32_t id, uint32_t n)
+{
+    const song_sound_t *s = id ? song_sound_get(id)
+                          : (song_sounds.mask >> t & 1u) && resource[RES_SONG_BASE].ptr
+                              ? (const song_sound_t *)resource[RES_SONG_BASE].ptr + t : 0;
+    return s && s->engine == n;
+}
 static int mod_used(uint32_t k)
 {
     uint32_t n = mods[k].engine;
     for (uint32_t p = 0; p < NPART; p++)
         if (trk[p].engine == n || trk[p].eng_req == n)
             return 1;
-    for (uint32_t t = 0; t < NTRK; t++) {
-        for (uint32_t r = 0; r < chain_config.count; r++) {
-            const song_sound_t *s = song_sound_get(chain_config.sound[r][t]);
-            if (s && s->engine == n)
-                return 1;
-        }
-        for (uint32_t b = 0; b < NPAT; b++) {
-            const song_sound_t *s = song_sound_get(pattern_sound[t][b]);
-            if (s && s->engine == n)
+    for (uint32_t t = 0; t < NPART; t++) {
+        uint32_t q = trk[t].pattern_next;
+        if (pattern_sounds_any() &&
+            (mod_snd_is(t, pattern_sound_id(t, trk[t].pattern), n) || (q < NPAT && mod_snd_is(t, pattern_sound_id(t, q), n))))
+            return 1;
+        if (chain.running || chain.armed) {
+            uint32_t r = chain.running ? chain.row : chain.start, c = chain_config.count;
+            uint32_t r2 = chain.running ? (r + 1u < c ? r + 1u : 0u) : r;
+            if ((r < c && mod_snd_is(t, resolved_sound_id(r, t), n)) || (r2 < c && mod_snd_is(t, resolved_sound_id(r2, t), n)))
                 return 1;
         }
     }

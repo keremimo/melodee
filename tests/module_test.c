@@ -448,6 +448,40 @@ int main(int argc, char **argv)
     }
     set_engine_of(&trk[1], ENGI_FM6);
     engine_block(&trk[1]);
+    /* only what plays: a module a stored pattern's (or a SONG section's) sound names stays out of SRAM until that
+     * pattern is queued (that section plays or is next), then in; out again once it is not */
+    {
+        mod_service(fm1_ms += MOD_IDLE_MS);
+        int idle = mods[0].state == MS_STORED;           /* (slot 0's TRIO: no part on it) */
+        song_sound_t snd;
+        song_sound_capture(&snd, &trk[3], "MOD PAT");
+        snd.engine = (uint8_t)hT;
+        uint32_t id = song_sound_store(&snd);
+        pattern_sound[3][5] = (uint8_t)id;
+        trk[3].pattern = 0; trk[3].pattern_next = 0xFFu;
+        mod_service(fm1_ms += 100u);
+        int cold = id && mods[0].state == MS_STORED && !resource[RES_MODULE0].size;
+        trk[3].pattern_next = 5;
+        mod_service(fm1_ms += 100u);
+        int queued = mods[0].state == MS_LOADED;
+        trk[3].pattern_next = 0xFFu;
+        chain_config.count = 3;
+        chain_config.sound[0][3] = 0; chain_config.sound[1][3] = 0; chain_config.sound[2][3] = (uint8_t)id;
+        pattern_sound[3][5] = 0;
+        chain.running = 1; chain.row = 0;
+        mod_service(fm1_ms += MOD_IDLE_MS);
+        int far = mods[0].state == MS_STORED;           /* (section 3 is two away) */
+        chain.row = 1;
+        mod_service(fm1_ms += 100u);
+        int next = mods[0].state == MS_LOADED;
+        chain.running = 0; chain.row = 0; chain_config.count = 0;
+        memset(chain_config.sound, 0, sizeof chain_config.sound);
+        song_sound_reset();
+        mod_service(fm1_ms += MOD_IDLE_MS);
+        bad += check("lazy, only what plays: a stored pattern's or section's module stays out of SRAM until that pattern "
+                     "is queued or that section is next, and leaves after it",
+                     idle && cold && queued && far && next && mods[0].state == MS_STORED);
+    }
     for (uint32_t k = 0; k < NMOD; k++) mod_unregister(k, 0), memset(&mods[k], 0, sizeof mods[k]);
     bootguard.failed = 1;
     mod_boot();
