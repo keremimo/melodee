@@ -441,11 +441,12 @@ static int rcd_ring(uint32_t k, uint32_t now)
     if (n > left) n = left;
     if (n > m + 1u - at) n = m + 1u - at;
     if (n > RCD_CHUNK) n = RCD_CHUNK;
-    uint32_t mis = (rcd.from[k] + wr + n) & 63u;   /* (ends on the card's sectors: whole ones go by DMA) */
-    if (n > mis + 32u) n -= mis;
     if (!n || (n < RCD_CHUNK / 2u && n < left && n < m + 1u - at))   /* (short reads waste the card's start: 1 KB at
                                                   * least, but a short run up to the wrap or the end) */
         return 0;
+    uint32_t mis = (rcd.from[k] + wr + n) & 63u;   /* (ends on the card's sectors: whole ones go by DMA; never below
+                                                  * the 1 KB, or a short run to the wrap waits forever) */
+    if (n >= mis + RCD_CHUNK / 2u) n -= mis;
     UINT got;
     uint32_t t0 = RCD_US();
     FRESULT fr = f_read(&rcd.f[k], r->buf + 2u * at, n * 8u, &got);
