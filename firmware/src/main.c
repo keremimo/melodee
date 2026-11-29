@@ -625,7 +625,8 @@ void fm1_cstart(void)
         bootguard.failed = 0;
         bootguard.pending = 0;
     }
-    if (bootguard.pending && !(p3 & 1u))             /* (switched off within 30 s: not a crash) */
+    if (bootguard.pending && (p3 & 0x44u))           /* (only a watchdog or soft reset is a crash: power-on, a long
+                                                      * press of the power key, VDDIO low are the user switching it off) */
         bootguard.failed++;
     bootguard.pending = 1;
     if (bootguard.failed >= 2u) {
