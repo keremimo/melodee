@@ -7,10 +7,13 @@
 #define KT_ON MOD3_TAKE_ON                       /* (the host's take starts above it: tk_end's quiet take) */
 #endif
 #if MOD_SIDE                                     /* (the host's calls; a host build's built-in engine: its own) */
+#define kt_h_card() (mod_host->version >= 7u && mod_host->size >= MOD3_HOST_SIZE(7u) && mod_host->take_card ? \
+                     mod_host->take_card() : 0)
 #define kt_h_write(off, p, n) mod_host->take_write(off, p, n)
 #define kt_h_end(u, len) mod_host->take_end(u, len)
 #define kt_h_abort() mod_host->take_abort()
 #else
+#define kt_h_card mod_h7_take_card
 #define kt_h_write mod_h6_take_write
 #define kt_h_end mod_h6_take_end
 #define kt_h_abort mod_h6_take_abort
@@ -28,7 +31,7 @@ static uint32_t drum_rec_stream(uint32_t u, uint32_t pad, const int16_t *x, uint
     if (u >= DK_NUSER || pad >= DRK_NPAD)
         return KM_FLASH;
     switch (op) {
-    case MOD3_TS_BEGIN: tk_begin(u * DRK_NPAD + pad, pad, n); return KM_NONE;
+    case MOD3_TS_BEGIN: tk_begin(u * DRK_NPAD + pad, pad, n, kt_h_card() > 0 && drk_rings); return KM_NONE;
     case MOD3_TS_FEED: return tk_feed(x, n);
     case MOD3_TS_END: return tk_end();
     default: tk_abort(); return KM_NONE;

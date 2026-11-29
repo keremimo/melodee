@@ -34,11 +34,17 @@ typedef struct {
     uint16_t gain;                               /* the take's level to full scale, Q10 (Record kit: its peak's) */
     uint16_t out, ms, pivot;                     /* the pad's level (Q12); -40 dB time (ms; 0: held to its end); TONE's Hz */
     int8_t st, tone;                             /* semitones; TONE's offset, as a knob's */
-    uint8_t dark, rsv[7];                        /* a looped tail's darkening per block (Q12) */
+    uint8_t dark, flags, rsv[6];                 /* a looped tail's darkening per block (Q12); DRK_F_* */
     int32_t loop[8];                             /* the predictor at the loop (h, w) */
 } drk_pad_t;
 _Static_assert(sizeof(drk_pad_t) == 72u && __builtin_offsetof(drk_pad_t, loop) == 40u, "a pad record's header");
 #define DRK_PAD_BYTES ((uint32_t)sizeof(drk_pad_t))
+/* drk_pad_t.flags: DRK_F_CARD, the take goes on past this record on a memory card (mod_abi3.h host 7): this record is
+ * its head (MOD3_CARD_HEAD bytes, two sectors), the card's file the whole record, the same bytes; never looped. The
+ * player reads the head in place, then the tail through a ring (drum_real.c drk_ring_more) */
+#define DRK_F_CARD 1u
+#define DRK_HEAD_BYTES (2u * DRK_SECBYTES)       /* (MOD3_CARD_HEAD) */
+#define DRK_HEAD_SECS 2u
 #define DRK_FIRST (DRK_PAD_BYTES / 8u)           /* a take's first slice */
 /* A kit's name: the host's record (rec_store.c, mod_schema.h rname / rnlen: DRK_NAMELEN characters at byte 8) */
 #define DRK_NAME_MAGIC 0x4E54494Bu               /* KITN */
@@ -66,16 +72,19 @@ _Static_assert(sizeof(drk_box_t) == 88u && __builtin_offsetof(drk_box_t, name) =
  * audio side then plays nothing, and a part that took its pads under an older number stops reading their sectors
  * before a later save can erase them (the host waits two blocks). A host build's built-in engine reads the firmware's
  * own table (pads.h) */
-_Static_assert(DK_NUSER <= MOD3_NREC && DRK_NPAD == MOD3_RPAD, "a user kit's pads are data records");
+_Static_assert(DK_NUSER <= MOD3_NREC && DRK_NPAD == MOD3_RPAD && DRK_HEAD_BYTES == MOD3_CARD_HEAD,
+               "a user kit's pads are data records");
 #if MOD_SIDE
 #define drk_user mod_imp_rec
 #define drk_list mod_imp_rec_list
 #define drk_user_gen (*mod_imp_rec_gen)
+#define drk_rings mod_imp_rings                  /* (host 7: 0, no card) */
 #define DRK_XIP(off) (mod_imp_rec_base + (off))
 #else
 #define drk_user rec_tab
 #define drk_list rec_list
 #define drk_user_gen rec_gen
+#define drk_rings rec_rings
 #define DRK_XIP(off) (REC_BASE + (off))
 #endif
 #endif

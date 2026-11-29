@@ -19,6 +19,9 @@ enum { RES_ENGINE0, RES_NOTE_HISTORY = RES_ENGINE0 + NPART, RES_FX0,
        RES_KIT_STAGE,                                 /* .. the take encoded, until it is written (rec_store.c) */
 #endif
        RES_PUNCH,
+#if MELODEE_SD
+       RES_CARD_RING,                                 /* card records' rings (rec_card.c), while a hit streams */
+#endif
 #if MELODEE_MSC
        RES_CARD_DRIVE,                                /* GLO > CARD's USB drive (card.c): the card's read ring and write queue */
 #endif

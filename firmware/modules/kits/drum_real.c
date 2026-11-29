@@ -9,13 +9,19 @@
  * cymbal recorded past its buffer) restarts its predictor from the record and dies on the hit's envelope, darkening.
  * TUNE every pad (Hermite at the output rate); TONE a one-pole cut below 64, a one-pole boost above, around each pad's
  * pivot; velocity darkens with level; DECY the envelope (a take recorded on the device holds to its end until DECY
- * goes below its middle); SNAP the front of the hit. An empty pad: no sound. */
+ * goes below its middle); SNAP the front of the hit. An empty pad: no sound.
+ * A card record (drum_kit.h DRK_F_CARD, mod_abi3.h host 7) plays its head from the flash as any record, then its tail
+ * from a ring the host fills from the card in its main loop (drk_ring_more: the one place a stream's slices come from
+ * past the flash); the hit claims its ring as it starts, so the main loop has the head's ~320 ms to begin. A ring that
+ * runs short fades the hit (DRK_CHOKE) before it runs dry; one that runs dry all the same holds the last sample and
+ * eases it out (never a step), and either counts an underrun (host rings under). */
 #define DRK_NCH 8u
 #define DRK_RING DR_MS(15)                       /* a drum struck again: the old hit's fade */
 #define DRK_CHOKE 128                            /* a choked open hat, a recorded hit's end */
 #define DRK_ATT 28672                            /* SNAP's envelope, per block (Q15): ~5 ms */
 #define DRK_LPOFF 16384
 #define DRK_LPMIN 3000                           /* a tail's darkening stops here: ~1.4 kHz */
+#define DRK_RUN_MAX 64u                          /* a ring's slices read before rd tells the host (its room) */
 
 typedef struct {
     const uint32_t *src, *end;                   /* the next slice; its sector's end */
@@ -37,12 +43,17 @@ typedef struct {
     dre_t e;
     uint8_t bits, nleft, sound, lane, level, on;
     uint16_t sec;
+    uint8_t nsec, ring, dry, tail;               /* the record's flash sectors (0: unbounded); its card ring + 1; the
+                                                  * stream ran dry; a card record's hit */
+    uint32_t req, rpos;                          /* the ring's claim (mod_ring_v3.req); the slices taken from it */
 } drk_ch_t;
 #ifndef DRK_CODEC_ONLY
 struct drk_part {                                /* (drk_part_t: eng_drum.c) */
     drk_ch_t ch[DRK_NCH];
     const drk_pad_t *H[DRK_NPAD];                /* each pad's take (flash); 0: none */
     const uint8_t *L[DRK_NPAD];                  /* its sectors (the host's list) */
+    uint8_t NS[DRK_NPAD];                        /* their count */
+    uint16_t card;                               /* the pads whose take goes on on the card (DRK_F_CARD) */
     int32_t nst;
     uint32_t gen;                                /* drk_user_gen when the part took its pads */
     uint8_t ready, kit, any;
@@ -60,17 +71,21 @@ static void drk_user_take(drk_part_t *K, uint32_t u, uint32_t g)
 {
     const drk_pad_t *H[DRK_NPAD];
     const uint8_t *L[DRK_NPAD];
-    uint32_t any = 0;
+    uint8_t NS[DRK_NPAD];
+    uint32_t any = 0, card = 0;
     if (u >= DK_NUSER || (g & 1u))
         return;
     for (uint32_t p = 0; p < DRK_NPAD; p++) {
         const mod_rec_v3 *r = &drk_user[u * DRK_NPAD + p];
         uint32_t n = r->n, at = r->at;
-        H[p] = 0; L[p] = 0;
+        H[p] = 0; L[p] = 0; NS[p] = 0;
         if (!n || at + n > MOD3_REC_LIST)
             continue;
         L[p] = &drk_list[at];
         H[p] = (const drk_pad_t *)(const void *)DRK_SEC(L[p][0]);
+        NS[p] = (uint8_t)n;
+        if (H[p]->flags & DRK_F_CARD)
+            card |= 1u << p;
         any = 1;
     }
     __asm__ volatile("" ::: "memory");
@@ -79,8 +94,43 @@ static void drk_user_take(drk_part_t *K, uint32_t u, uint32_t g)
     for (uint32_t p = 0; p < DRK_NPAD; p++) {
         K->H[p] = H[p];
         K->L[p] = L[p];
+        K->NS[p] = NS[p];
     }
+    K->card = (uint16_t)card;
     K->any = 1;
+}
+
+/* ---- a card record's tail (host 7): the ring the host fills ---- */
+static uint32_t drk_seq;
+static void drk_unring(drk_ch_t *c)
+{
+    mod_rings_v3 *R = drk_rings;
+    if (c->ring && R)
+        R->r[c->ring - 1u].req = 0;
+    c->ring = 0;
+}
+/* a ring for the hit's tail, from slice from of pad record slot (none free: the head alone, then a fade) */
+static void drk_ring_claim(drk_ch_t *c, uint32_t slot, uint32_t from)
+{
+    mod_rings_v3 *R = drk_rings;
+    c->rpos = 0;
+    for (uint32_t k = 0; R && k < MOD3_RING_N; k++) {
+        mod_ring_v3 *r = &R->r[k];
+        if (r->req)
+            continue;
+        r->from = from;
+        r->rd = 0;
+        __asm__ volatile("" ::: "memory");
+        c->req = ((++drk_seq & 0xFFFFFFu) << 8) | (slot + 1u);
+        r->req = c->req;
+        c->ring = (uint8_t)(k + 1u);
+        return;
+    }
+}
+static void drk_unring_all(drk_part_t *K)
+{
+    for (uint32_t k = 0; k < DRK_NCH; k++)
+        drk_unring(&K->ch[k]);
 }
 
 static drk_part_t *drk_of(const track_t *t)
@@ -89,6 +139,8 @@ static drk_part_t *drk_of(const track_t *t)
     uint32_t g = drk_user_gen;
     if (K && (!K->ready || K->kit != t->p[P_E0] || K->gen != g)) {
         __typeof__(&memset) volatile clear = memset;
+        if (K->ready)
+            drk_unring_all(K);
         clear(K, 0, sizeof *K);
         K->nst = 0x2F6E2B1;
         K->kit = (uint8_t)t->p[P_E0];
@@ -133,8 +185,61 @@ static void drk_stream_start(drk_ch_t *c, const drk_pad_t *s)
     c->w[3] = 1 << 14;
     drk_seek(c, DRK_FIRST);
     c->nleft = 0;
+    c->dry = 0;
     c->idx = 0;
     c->n = s->n;
+}
+
+/* the ring's next run of slices into src..end: 0, or 1 none in (or no ring: the stream runs dry). The one place a
+ * stream's slices come from past the flash: a later source (a loop's tail on the card, an edit) goes here */
+static __attribute__((noinline)) int drk_ring_more(drk_ch_t *c)
+{
+#ifndef DRK_CODEC_ONLY
+    mod_rings_v3 *R = drk_rings;
+    if (!c->ring || !R)
+        return 1;
+    mod_ring_v3 *r = &R->r[c->ring - 1u];
+    if (r->ack != c->req)
+        return 1;
+    uint32_t rd = c->rpos, wr = r->wr, m = r->mask;
+    uint32_t *b = r->buf;
+    __asm__ volatile("" ::: "memory");
+    r->rd = rd;                                  /* (the run before: taken, its room the host's) */
+    if (wr == rd || !b)
+        return 1;
+    uint32_t at = rd & m, run = wr - rd;
+    if (run > m + 1u - at)
+        run = m + 1u - at;
+    if (run > DRK_RUN_MAX)
+        run = DRK_RUN_MAX;
+    c->src = b + 2u * at;
+    c->end = c->src + 2u * run;
+    c->rpos = rd + run;
+    return 0;
+#else
+    (void)c;
+    return 1;
+#endif
+}
+/* the stream's next run: the sector's second run past the guard, the next sector, then the card's ring. 1: none */
+static __attribute__((noinline)) int drk_more(drk_ch_t *c)
+{
+    if (c->nsec && c->sec >= c->nsec)
+        return drk_ring_more(c);
+    const uint32_t *b = DRK_SEC(c->list[c->sec]);
+    if (c->end == b + 2u * DRK_RUN0) {
+        c->src = b + 2u * (DRK_RUN0 + 1u);
+        c->end = b + 2u * DRK_SLOTS;
+        return 0;
+    }
+    if (!c->nsec || ++c->sec < c->nsec) {
+        if (!c->nsec)
+            c->sec++;
+        c->src = DRK_SEC(c->list[c->sec]);
+        c->end = c->src + 2u * DRK_RUN0;
+        return 0;
+    }
+    return drk_ring_more(c);
 }
 
 #ifndef DRK_CODEC_ONLY
@@ -162,12 +267,17 @@ static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
     }
     drk_ch_t *c = drk_channel(K);
     c->ease = c->on || c->ease ? c->last : 0;
+    drk_unring(c);
     int32_t tune = clamp((s->st + pc[0] + drum_event_pitch) * 16 + (q[1] - 64) * 3, -576, 576);
     c->inc = (uint32_t)((float)s->inc * 2.0f * dlk_exp2((float)tune / 192.0f));
     c->ph = 0;
     c->list = K->L[sound];
     c->s = s;
     drk_stream_start(c, s);
+    c->nsec = K->NS[sound];
+    c->tail = (uint8_t)(K->card >> sound & 1u);
+    if (c->tail)                   /* its tail from the card: the ring claimed now, filled meanwhile */
+        drk_ring_claim(c, (K->kit - (uint32_t)DK_USER0) * DRK_NPAD + sound, (uint32_t)c->nsec * DRK_SECSLICES);
     /* a harder hit is brighter as well as louder (a recording of one velocity: the player's own touch) */
     int32_t dark = vel < 80u ? (int32_t)(80u - vel) / 2 : 0, v = clamp(q[2] - 64 + s->tone - dark, -64, 63);
     c->lk = v < 0 ? dr_lp1(dr_exp(s->pivot, v, 18)) : DRK_LPOFF;
@@ -221,15 +331,9 @@ static inline __attribute__((always_inline)) int32_t drk_next(drk_ch_t *restrict
 {
     uint32_t hi = c->hi, lo = c->lo, b = c->bits;
     if (!c->nleft) {
-        if (c->src == c->end) {                  /* a pad record's second run past the guard, or its next sector */
-            const uint32_t *b = DRK_SEC(c->list[c->sec]);
-            if (c->end == b + 2u * DRK_RUN0) {
-                c->src = b + 2u * (DRK_RUN0 + 1u);
-                c->end = b + 2u * DRK_SLOTS;
-            } else {
-                c->src = DRK_SEC(c->list[++c->sec]);
-                c->end = c->src + 2u * DRK_RUN0;
-            }
+        if (c->dry || (c->src == c->end && drk_more(c))) {   /* (a card's ring empty: the last sample held) */
+            c->dry = 1;
+            return c->h[3];
         }
         hi = c->src[0];
         lo = c->src[1];
@@ -323,6 +427,24 @@ static inline __attribute__((always_inline)) void drk_tone(drk_ch_t *restrict c,
     }
 }
 
+/* a card hit about to run short: fewer slices ahead (at the fewest samples a slice holds) than the next block and a
+ * fade take at its pitch, the take not ending first */
+static int drk_low(const drk_ch_t *c, uint32_t n)
+{
+    mod_rings_v3 *R = drk_rings;
+    const mod_ring_v3 *r = c->ring && R ? &R->r[c->ring - 1u] : 0;
+    uint32_t ahead, need = (((n + DRK_CHOKE) * (c->inc >> 4)) >> 12) + 4u;
+    if (c->sec + 1u < c->nsec || c->idx >= c->n)
+        return 0;
+    ahead = (uint32_t)(c->end - c->src) / 2u;
+    if (c->sec < c->nsec && c->src < DRK_SEC(c->list[c->sec]) + 2u * DRK_RUN0)
+        ahead += DRK_SECSLICES - DRK_RUN0;       /* (the run past the guard to come) */
+    if (r && r->ack == c->req)
+        ahead += r->wr - (c->sec < c->nsec ? 0u : c->rpos);
+    ahead = ahead * DRK_NS[3] + c->nleft;
+    return ahead < need && ahead < c->n - c->idx;
+}
+
 /* the kit, one block: each channel at its level, steps easing out, then the lane kits' output stage */
 static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint32_t n, const vmod_t *m, const int16_t *p)
 {
@@ -332,10 +454,18 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
         return;
     for (uint32_t k = 0; k < DRK_NCH; k++) {
         drk_ch_t *c = &K->ch[k];
-        int32_t s = 0;
-        if (!c->on && !c->ease)
+        int32_t s = 0, dried = 0;
+        if (!c->on && !c->ease) {
+            if (c->ring)
+                drk_unring(c);
             continue;
+        }
         if (c->on) {
+            if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
+                c->fade = c->flen = DRK_CHOKE;
+                if (drk_rings)
+                    drk_rings->under++;
+            }
             if (!drk_run(c, x, n))
                 c->on = 0;
             drk_tone(c, x, n);
@@ -361,6 +491,12 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
                 c->fade = 0, c->on = 0;
             if (c->e.e < DRE_LOW || (c->s->loop_at && c->t >= DR_LIFE))   /* (a one-shot: as long as its take) */
                 c->on = 0;
+            if (c->dry && c->on) {               /* ran dry all the same: the held sample eases out */
+                c->on = 0;
+                dried = 1;
+                if (!c->fade && drk_rings)
+                    drk_rings->under++;
+            }
         }
         for (uint32_t i = 0; c->ease && i < n; i++) {
             y[i] += c->ease;
@@ -368,6 +504,10 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
             if (c->ease > -(1 << DLK_EASE) && c->ease < (1 << DLK_EASE))
                 c->ease = 0;
         }
+        if (dried)
+            c->ease += s;
+        if (!c->on && c->ring)
+            drk_unring(c);
         c->last = c->on ? s : 0;
     }
     dlk_out(y, out, n, m, p);

@@ -224,6 +224,9 @@ static void midi_thru(uint32_t pkt, uint32_t source);   /* midi_thru.c, after th
 #endif
 #if MELODEE_SD
 #include "card.c"                /* the m-card's microSD card as Melodee's library (GLO > CARD) */
+#ifdef REC_STORE
+#include "rec_card.c"            /* .. its card records: SAMPLER's takes past the flash, their rings */
+#endif
 #endif
 #endif
 #if MELODEE_CDC

@@ -192,7 +192,7 @@ int kit_build(uint8_t *out, int max)
             r[0] = 5;
         } else if (kw_pad[d].mode == KP_TAKE) {   /* Record kit's stream: the samples in its pieces, then the end */
             kw_take_len = 0;
-            tk_begin(d, d, KW_PAD_MAX);
+            tk_begin(d, d, KW_PAD_MAX, 0);
             uint32_t st = KM_NONE;
             for (uint32_t at = 0; at < kw_pad[d].n && st == KM_NONE; at += 1024u)
                 st = tk_feed(kw_pad[d].x + at, kw_pad[d].n - at < 1024u ? kw_pad[d].n - at : 1024u);
