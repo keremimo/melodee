@@ -15,8 +15,16 @@
  * the rest comes through a ring the host fills from the card in its main loop (drk_ring_more: the one place a stream's
  * slices come from past the head); the hit claims its ring as it starts, so the main loop has the head's length to
  * begin. A ring that runs short fades the hit (DRK_CHOKE) before it runs dry; one that runs dry all the same holds the
- * last sample and eases it out (never a step), and either counts an underrun (host rings under). */
-#define DRK_NCH 8u
+ * last sample and eases it out (never a step), and either counts an underrun (host rings under).
+ * Keys (a kit with a PAD3 pad in DRK_MODE_KEYS, drum_kit.h): the kit is an instrument. Its Keys pads are key zones (a
+ * key plays the nearest root among the zones it is in, else the nearest of all), pitched from the root by the same
+ * Hermite resampler; each of the part's voices (as many as DRK_NCH) plays its own channel, so the host's allocation is
+ * the polyphony and its stealing (the oldest released first, then the oldest held but the lowest) the channels'. A
+ * key's channel has an ADSR (the pad's, velocity and ACC to level as a hit's), TONE as a hit's, and its sustain loop
+ * while the key is held (the predictor restored at the loop's slice, the seam's step eased out over ~1.5 ms), then on
+ * to the trim's end. A card kit's key holds two rings while it loops past its head: the one it reads, the next pass's
+ * from the loop's start (claimed in amp, on the audio's own core); none free, the pass plays on through the loop's end. */
+#define DRK_NCH 8u                               /* hits at once; Keys: its voices (drum_cap: DV_NLANE) */
 #define DRK_RING DR_MS(15)                       /* a drum struck again: the old hit's fade */
 #define DRK_CHOKE 128                            /* a choked open hat, a recorded hit's end */
 #define DRK_ATT 28672                            /* SNAP's envelope, per block (Q15): ~5 ms */
@@ -49,6 +57,14 @@ typedef struct {
                                                   * stream ran dry; its record goes on past its head (a card kit's) */
     uint16_t hn;                                 /* a card kit's pad: the slices of its head */
     uint32_t req, rpos;                          /* the ring's claim (mod_ring_v3.req); the slices taken from it */
+    /* PAD3 (kx) and Keys (key): the take from its first slice (the record's header's), its loop and trim (copied at
+     * the hit: the sheet's edits never move under a sounding hit), the seam's ease (Q8), the ADSR (env Q24; ea a
+     * block's attack step, ed / er a block's decay / release factor Q16, es sustain Q24; est 0 A, 1 D, 2 S, 3 R) */
+    uint8_t key, kx, lmode, est, seamp, inring, ring2, lhead;
+    uint16_t first, rslot;                       /* the take's first slice; a card pad's record (its rings' slot) */
+    uint32_t lat, lsl, lend, req2;               /* the loop's start, its slice, its end; ring2's claim */
+    int32_t lst[8];
+    int32_t seam, env, ea, ed, er, es;
 } drk_ch_t;
 #ifndef DRK_CODEC_ONLY
 struct drk_part {                                /* (drk_part_t: eng_drum.c) */
@@ -57,6 +73,7 @@ struct drk_part {                                /* (drk_part_t: eng_drum.c) */
     const uint8_t *L[DRK_NPAD];                  /* its sectors (the host's list) */
     uint8_t NS[DRK_NPAD];                        /* their count (a card kit's: 0, L 0, H its head in RAM) */
     uint16_t HN[DRK_NPAD];                       /* a card kit's: the head's slices */
+    uint32_t HS[DRK_NPAD];                       /* .. the samples they hold */
     uint16_t card;                               /* the pads whose take goes on past the head (a card kit's) */
     int32_t nst;
     uint32_t gen;                                /* drk_user_gen when the part took its pads */
@@ -72,16 +89,17 @@ static uint32_t drk_bytes(void) { return sizeof(drk_part_t); }
 
 /* a card kit's pad's head (cpad, RAM), checked as kit_store.c checks a flash record, its slices walked: 0 none (not
  * playable), else its slices; *more: the take goes on past them */
-static uint32_t drk_card_head(const mod_cpad_v3 *cp, uint32_t *more)
+static uint32_t drk_card_head(const mod_cpad_v3 *cp, uint32_t *more, uint32_t *hs)
 {
     const drk_pad_t *H = (const drk_pad_t *)(const void *)cp->head;
     uint32_t n = cp->n, idx = 0;
     *more = 0;
-    if (!H || n <= DRK_FIRST || n > 0xFFFFu || drk_pad_head(H) || H->loop_at)
+    if (!H || n <= DRK_FIRST || n > 0xFFFFu || drk_pad_head(H) || (!drk_v3(H) && H->loop_at) || n <= drk_first(H))
         return 0;
-    for (uint32_t k = DRK_FIRST; k < n && idx < H->n; k++)
+    for (uint32_t k = drk_first(H); k < n && idx < H->n; k++)
         idx += DRK_NS[cp->head[2u * k] >> 30];
     *more = idx < H->n;
+    *hs = idx;
     return n;
 }
 /* a kit's pads into the part, if the table stands still meanwhile; else (or none) the part stays silent */
@@ -91,13 +109,14 @@ static void drk_user_take(drk_part_t *K, uint32_t u, uint32_t g)
     const uint8_t *L[DRK_NPAD];
     uint8_t NS[DRK_NPAD];
     uint16_t HN[DRK_NPAD];
+    uint32_t HS[DRK_NPAD];
     uint32_t any = 0, card = 0;
     if (u >= DK_NUSER + DK_NCARD || (g & 1u) || (u >= DK_NUSER && (!drk_cpad || !drk_rings)))
         return;
     for (uint32_t p = 0; p < DRK_NPAD; p++) {
-        H[p] = 0; L[p] = 0; NS[p] = 0; HN[p] = 0;
+        H[p] = 0; L[p] = 0; NS[p] = 0; HN[p] = 0; HS[p] = 0;
         if (u >= DK_NUSER) {                     /* a card kit's: its head in RAM */
-            uint32_t more, n = drk_card_head(&drk_cpad[(u - DK_NUSER) * DRK_NPAD + p], &more);
+            uint32_t more, n = drk_card_head(&drk_cpad[(u - DK_NUSER) * DRK_NPAD + p], &more, &HS[p]);
             if (!n)
                 continue;
             H[p] = (const drk_pad_t *)(const void *)drk_cpad[(u - DK_NUSER) * DRK_NPAD + p].head;
@@ -123,6 +142,7 @@ static void drk_user_take(drk_part_t *K, uint32_t u, uint32_t g)
         K->L[p] = L[p];
         K->NS[p] = NS[p];
         K->HN[p] = HN[p];
+        K->HS[p] = HS[p];
     }
     K->card = (uint16_t)card;
     K->any = 1;
@@ -135,13 +155,14 @@ static void drk_unring(drk_ch_t *c)
     mod_rings_v3 *R = drk_rings;
     if (c->ring && R)
         R->r[c->ring - 1u].req = 0;
-    c->ring = 0;
+    if (c->ring2 && R)
+        R->r[c->ring2 - 1u].req = 0;
+    c->ring = c->ring2 = 0;
 }
-/* a ring for the hit's tail, from slice from of pad record slot (none free: the head alone, then a fade) */
-static void drk_ring_claim(drk_ch_t *c, uint32_t slot, uint32_t from)
+/* a free ring claimed from slice from of pad record slot: its number + 1 (*req its claim), 0 none free */
+static uint8_t drk_ring_get(uint32_t slot, uint32_t from, uint32_t *req)
 {
     mod_rings_v3 *R = drk_rings;
-    c->rpos = 0;
     for (uint32_t k = 0; R && k < MOD3_RING_N; k++) {
         mod_ring_v3 *r = &R->r[k];
         if (r->req)
@@ -149,11 +170,17 @@ static void drk_ring_claim(drk_ch_t *c, uint32_t slot, uint32_t from)
         r->from = from;
         r->rd = 0;
         __asm__ volatile("" ::: "memory");
-        c->req = ((++drk_seq & 0xFFFFFFu) << 8) | (slot + 1u);
-        r->req = c->req;
-        c->ring = (uint8_t)(k + 1u);
-        return;
+        *req = ((++drk_seq & 0xFFFFFFu) << 8) | (slot + 1u);
+        r->req = *req;
+        return (uint8_t)(k + 1u);
     }
+    return 0;
+}
+/* a ring for the hit's tail, from slice from of pad record slot (none free: the head alone, then a fade) */
+static void drk_ring_claim(drk_ch_t *c, uint32_t slot, uint32_t from)
+{
+    c->rpos = 0;
+    c->ring = drk_ring_get(slot, from, &c->req);
 }
 static void drk_unring_all(drk_part_t *K)
 {
@@ -187,10 +214,57 @@ static drk_ch_t *drk_channel(drk_part_t *K)
         drk_ch_t *c = &K->ch[k];
         if (!c->on && !c->ease)
             return c;
+        if (c->key)                              /* (a key's, sounding on from Keys) */
+            continue;
         if (!b || (c->fade && !b->fade) || (!!c->fade == !!b->fade && c->t > b->t))
             b = c;
     }
-    return b;
+    return b ? b : &K->ch[0];
+}
+
+/* ---- PAD3, Keys: a pad's header as the hit reads its fields (Record kit's sheet's copy of the pad it edits: kit_take.c
+ * rec_par; the main loop writes it with gen odd, and the audio, which interrupts it, then reads the record's) ---- */
+static struct {
+    volatile uint32_t gen;
+    uint16_t slot;                               /* kit * 16 + pad (kit: the KIT value - DK_USER0) */
+    uint8_t on;
+    drk_pad3_t h;
+} drk_ed;
+static const drk_pad_t *drk_ed_over(uint32_t u, uint32_t p, const drk_pad_t *h)
+{
+    return h && drk_ed.on && !(drk_ed.gen & 1u) && drk_ed.slot == u * DRK_NPAD + p ? &drk_ed.h.b : h;
+}
+static const drk_pad_t *drk_h(const drk_part_t *K, uint32_t p)
+{
+    return drk_ed_over(K->kit - (uint32_t)DK_USER0, p, K->H[p]);
+}
+/* kit u's pad p's record's header as stored (a card kit's head in RAM), 0 none (or not one the player trusts) */
+static const drk_pad_t *drk_rec_head(uint32_t u, uint32_t p)
+{
+    const drk_pad_t *h = 0;
+    uint32_t n = 0;
+    if (u < DK_NUSER) {
+        const mod_rec_v3 *r = &drk_user[u * DRK_NPAD + p];
+        if (r->n && r->at + r->n <= MOD3_REC_LIST)
+            return (const drk_pad_t *)(const void *)DRK_SEC(drk_list[r->at]);
+    } else if (u < DK_NUSER + DK_NCARD && drk_cpad) {
+        const mod_cpad_v3 *cp = &drk_cpad[(u - DK_NUSER) * DRK_NPAD + p];
+        h = (const drk_pad_t *)(const void *)cp->head;
+        n = cp->n;
+    }
+    return h && n > DRK_FIRST && !drk_pad_head(h) && n > drk_first(h) ? h : 0;
+}
+static int drk_iskey(const drk_pad_t *h) { return h && drk_v3(h) && drk_x(h)->mode == DRK_MODE_KEYS; }
+/* KIT value kv plays Keys: a pad of it is a key zone */
+static int drk_kit_keys(int32_t kv)
+{
+    uint32_t u = (uint32_t)(kv - DK_USER0);
+    if (kv < DK_USER0 || u >= DK_NUSER + DK_NCARD || (drk_user_gen & 1u))
+        return 0;
+    for (uint32_t p = 0; p < DRK_NPAD; p++)
+        if (drk_iskey(drk_ed_over(u, p, drk_rec_head(u, p))))
+            return 1;
+    return 0;
 }
 #endif
 
@@ -211,12 +285,14 @@ static void drk_stream_start(drk_ch_t *c, const drk_pad_t *s)
     c->w[0] = c->w[1] = 0;
     c->w[2] = -(1 << 13);
     c->w[3] = 1 << 14;
+    c->first = (uint16_t)drk_first(s);
     if (c->list) {
-        drk_seek(c, DRK_FIRST);
+        drk_seek(c, c->first);
     } else {                                     /* (a card kit's head: one run in RAM) */
-        c->src = (const uint32_t *)(const void *)s + 2u * DRK_FIRST;
+        c->src = (const uint32_t *)(const void *)s + 2u * c->first;
         c->end = (const uint32_t *)(const void *)s + 2u * c->hn;
     }
+    c->inring = 0;
     c->nleft = 0;
     c->dry = 0;
     c->idx = 0;
@@ -248,6 +324,7 @@ static __attribute__((noinline)) int drk_ring_more(drk_ch_t *c)
     c->src = b + 2u * at;
     c->end = c->src + 2u * run;
     c->rpos = rd + run;
+    c->inring = 1;
     return 0;
 #else
     (void)c;
@@ -276,37 +353,56 @@ static __attribute__((noinline)) int drk_more(drk_ch_t *c)
 }
 
 #ifndef DRK_CODEC_ONLY
-/* Edit pad's audition (kit_edit.c, main loop: on 0 while it changes the rest): one pad of one kit plays from slice k
- * (its predictor as it stands there, idx its sample), to end, at gain, as the trim being edited would. A card kit's
- * pad: its first nraw slices from raw (RAM), the rest from a ring (more) */
-static struct {
-    volatile uint8_t on;
-    uint8_t kit, pad, more, card, nraw;
-    uint32_t k, idx, end;
-    int32_t gain, st[8];
-    uint32_t raw[2u * 64u];
-} drk_pv;
-/* the hit's stream where the audition starts: the slice a card kit's ring goes on from */
-static __attribute__((noinline)) uint32_t drk_pv_at(drk_ch_t *c)
+/* channel c to pad sound's take (f: its fields, drk_h), from its first sample or its trim's; a card pad's ring claimed
+ * for what comes past the head */
+static void drk_start(drk_ch_t *c, const drk_part_t *K, uint32_t sound, const drk_pad_t *f)
 {
-    for (uint32_t k = 0; k < 4u; k++) {
-        c->h[k] = drk_pv.st[k];
-        c->w[k] = drk_pv.st[4u + k];
+    const drk_pad_t *s = K->H[sound];
+    uint32_t from;
+    c->list = K->L[sound];
+    c->s = s;
+    c->hn = K->HN[sound];
+    drk_stream_start(c, s);
+    c->nsec = K->NS[sound];
+    c->tail = (uint8_t)(K->card >> sound & 1u);
+    from = c->hn;
+    c->kx = (uint8_t)drk_v3(f);
+    c->lat = f->loop_at;
+    c->lmode = c->seamp = c->ring2 = c->lhead = 0;
+    c->seam = 0;
+    c->rslot = (uint16_t)(MOD3_NSMP + (K->kit - (uint32_t)DK_CARD0) * DRK_NPAD + sound);
+    if (c->kx) {
+        const drk_padx_t *x = drk_x(f);
+        c->lmode = x->lmode;
+        c->lsl = f->loop_slice;
+        c->lend = x->lend;
+        for (uint32_t k = 0; k < 8u; k++)
+            c->lst[k] = f->loop[k];
+        c->n = x->tend;
+        c->lhead = !c->list && x->lend <= K->HS[sound];   /* (a card pad's loop all in its head: no ring for it) */
+        if (x->tstart) {                         /* the trim's slice, the predictor as it stood there */
+            uint32_t at = c->first + x->tslice;
+            for (uint32_t k = 0; k < 4u; k++) {
+                c->h[k] = x->th[k];
+                c->w[k] = x->tw[k];
+            }
+            if (c->list) {
+                if (at / DRK_SECSLICES < c->nsec)
+                    drk_seek(c, at);
+                else
+                    c->dry = 1;
+            } else if (at < c->hn) {
+                c->src = (const uint32_t *)(const void *)s + 2u * at;
+            } else {                             /* (past a card pad's head: from its ring alone) */
+                c->src = c->end;
+                from = at;
+            }
+            c->idx = x->tstart;
+        }
     }
-    c->idx = drk_pv.idx;
-    c->n = drk_pv.end;
-    c->nleft = 0;
-    if (!drk_pv.card) {
-        drk_seek(c, drk_pv.k);
-        return 0;
-    }
-    c->src = drk_pv.raw;
-    c->end = drk_pv.raw + 2u * drk_pv.nraw;
-    c->tail = drk_pv.more;
-    return drk_pv.k + drk_pv.nraw;
+    if (c->tail)                   /* past its head from the card: the ring claimed now, filled meanwhile */
+        drk_ring_claim(c, c->rslot, from);
 }
-#endif
-#ifndef DRK_CODEC_ONLY
 /* a hit on note at velocity vel */
 static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
 {
@@ -316,7 +412,7 @@ static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
         return;
     uint32_t sound = drum_user_pad(t, note), lane = drum_user_lane(t, note);   /* (C4 .. D#5: the sixteen) */
     const int8_t *pc = drum_offs(t)->c[sound];
-    const drk_pad_t *s = K->H[sound];
+    const drk_pad_t *s = drk_h(K, sound);        /* (its fields: Record kit's sheet's while it edits the pad) */
     if (!s)                                      /* a pad with nothing recorded */
         return;
     dlk_values(t->p, pc, sound, q);
@@ -335,17 +431,8 @@ static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
     int32_t tune = clamp((s->st + pc[0] + drum_event_pitch) * 16 + (q[1] - 64) * 3, -576, 576);
     c->inc = (uint32_t)((float)s->inc * 2.0f * dlk_exp2((float)tune / 192.0f));
     c->ph = 0;
-    c->list = K->L[sound];
-    c->s = s;
-    c->hn = K->HN[sound];
-    drk_stream_start(c, s);
-    c->nsec = K->NS[sound];
-    c->tail = (uint8_t)(K->card >> sound & 1u);
-    uint32_t from = c->hn, pv = drk_pv.on && drk_pv.kit == K->kit && drk_pv.pad == sound;
-    if (pv)                        /* (Edit pad's audition: the trim being edited) */
-        from = drk_pv_at(c);
-    if (c->tail)                   /* past its head from the card: the ring claimed now, filled meanwhile */
-        drk_ring_claim(c, MOD3_NSMP + (K->kit - (uint32_t)DK_CARD0) * DRK_NPAD + sound, from);
+    c->key = 0;
+    drk_start(c, K, sound, s);
     /* a harder hit is brighter as well as louder (a recording of one velocity: the player's own touch) */
     int32_t dark = vel < 80u ? (int32_t)(80u - vel) / 2 : 0, v = clamp(q[2] - 64 + s->tone - dark, -64, 63);
     c->lk = v < 0 ? dr_lp1(dr_exp(s->pivot, v, 18)) : DRK_LPOFF;
@@ -353,7 +440,7 @@ static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
     c->hv = v > 0 ? v : 0;
     c->lp = c->hs = 0;
     c->gain = (int32_t)(((int64_t)dr8_level(vel, q[5]) * s->out) >> 12);
-    c->tg = pv ? drk_pv.gain : s->gain;
+    c->tg = s->gain;
     c->level = (uint8_t)(127 - pc[3]);
     c->lane = (uint8_t)lane;
     c->left = (int32_t)drum_event_length;
@@ -366,7 +453,7 @@ static void drk_hit(track_t *t, uint32_t note, uint32_t vel)
         c->e.e = 1 << 24;
         c->e.k = 65536;
     } else {                                     /* -40 dB at the take's end, sooner as DECY goes lower */
-        uint32_t ms = (uint32_t)(((uint64_t)s->n * 32768u / s->inc) / 44u);
+        uint32_t ms = (uint32_t)(((uint64_t)c->n * 32768u / s->inc) / 44u);
         dlk_set(&c->e, ms < 20u ? 20u : ms > 30000u ? 30000u : ms, dec);
     }
     c->fade = c->flen = 0;
@@ -388,7 +475,7 @@ static int drk_tick(track_t *t)
     if (!drk_live(K, t->p))
         return 0;
     for (uint32_t k = 0; k < DRK_NCH; k++)
-        if (K->ch[k].on || K->ch[k].ease)
+        if (!K->ch[k].key && (K->ch[k].on || K->ch[k].ease))
             return 1;
     return 0;
 }
@@ -471,11 +558,94 @@ static __attribute__((noinline)) int drk_run(drk_ch_t *restrict c, int32_t *x, u
     return live || s->loop_at;
 }
 
+/* a PAD3 take's sustain loop again: the predictor as it stood at the loop's start, the stream there (a card pad's: in
+ * its head, or the next pass's ring); 0 when it cannot (a card pad with no ring for it: the pass plays on) */
+static int drk_loop(drk_ch_t *restrict c)
+{
+    uint32_t at = c->first + c->lsl;
+    if (c->list) {
+        if (at / DRK_SECSLICES >= c->nsec)
+            return 0;
+        drk_seek(c, at);
+    } else if (!c->inring && at < c->hn) {       /* (in the head, the ring still where it began: no ring for it) */
+        c->src = (const uint32_t *)(const void *)c->s + 2u * at;
+        c->end = (const uint32_t *)(const void *)c->s + 2u * c->hn;
+    } else {
+#ifndef DRK_CODEC_ONLY
+        mod_rings_v3 *R = drk_rings;
+        if (!c->ring2 || !R)
+            return 0;
+        if (c->ring)
+            R->r[c->ring - 1u].req = 0;
+        c->ring = c->ring2;                      /* (the next pass's: from the loop's start, or from past the head) */
+        c->req = c->req2;
+        c->ring2 = 0;
+        c->rpos = 0;
+        c->inring = 0;
+        if (at < c->hn) {
+            c->src = (const uint32_t *)(const void *)c->s + 2u * at;
+            c->end = (const uint32_t *)(const void *)c->s + 2u * c->hn;
+        } else {
+            c->src = c->end;
+        }
+#else
+        return 0;
+#endif
+    }
+    for (uint32_t k = 0; k < 4u; k++) {
+        c->h[k] = c->lst[k];
+        c->w[k] = c->lst[4u + k];
+    }
+    c->nleft = 0;
+    c->dry = 0;
+    c->idx = c->lat;
+    c->seamp = c->key;                           /* (a Drums pad's tail loops as a PAD2 one does: no ease) */
+    return 1;
+}
+/* a PAD3 take (its trim's end, its sustain loop while held) at its pitch, one block into x; 0 once it has ended */
+static __attribute__((noinline)) int drk_krun(drk_ch_t *restrict c, int32_t *x, uint32_t n, int held)
+{
+    uint32_t ph = c->ph, inc = c->inc;
+    int live = c->idx < c->n + 4u;
+    for (uint32_t i = 0; i < n; i++) {
+        ph += inc;
+        while (ph >= 65536u) {
+            int32_t v = 0;
+            ph -= 65536u;
+            if (c->lmode && held && c->idx >= c->lend && !drk_loop(c))
+                c->lmode = 0;                    /* (no way back to the loop: the take plays on) */
+            if (c->idx < c->n) {
+                v = drk_next(c);
+                if (c->seamp) {                  /* the seam's step, eased out */
+                    c->seamp = 0;
+                    c->seam = (c->z[3] - v) * 256;
+                }
+                if (c->seam) {
+                    v += c->seam >> 8;
+                    c->seam -= c->seam >> 6;
+                    if (c->seam > -256 && c->seam < 256)
+                        c->seam = 0;
+                }
+            }
+            c->idx++;
+            c->z[0] = c->z[1];
+            c->z[1] = c->z[2];
+            c->z[2] = c->z[3];
+            c->z[3] = v;
+        }
+        int32_t f = (int32_t)(ph >> 5), a = c->z[0], b = c->z[1], e = c->z[2], d = c->z[3];
+        int32_t c1 = (e - a) >> 1, c2 = a - ((5 * b) >> 1) + 2 * e - (d >> 1), c3 = ((d - a) >> 1) + ((3 * (b - e)) >> 1);
+        x[i] = ((((((c3 * f) >> 11) + c2) * f >> 11) + c1) * f >> 11) + b;
+    }
+    c->ph = ph;
+    return live || (c->lmode && held);
+}
+
 #ifndef DRK_CODEC_ONLY
 static inline __attribute__((always_inline)) void drk_tone(drk_ch_t *restrict c, int32_t *x, uint32_t n)
 {
     const drk_pad_t *s = c->s;
-    if (s->dark && c->idx >= s->loop_at && c->lk > DRK_LPMIN)
+    if (s->dark && c->idx >= c->lat && c->lk > DRK_LPMIN)
         c->lk -= (c->lk * s->dark) >> 12;
     if (c->lk < DRK_LPOFF) {
         int32_t y = c->lp, k = c->lk;
@@ -523,6 +693,8 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
     for (uint32_t k = 0; k < DRK_NCH; k++) {
         drk_ch_t *c = &K->ch[k];
         int32_t s = 0, dried = 0;
+        if (c->key)                              /* (a key's: its voice renders it, drk_key_render) */
+            continue;
         if (!c->on && !c->ease) {
             if (c->ring)
                 drk_unring(c);
@@ -534,7 +706,7 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
                 if (drk_rings)
                     drk_rings->under++;
             }
-            if (!drk_run(c, x, n))
+            if (!(c->kx ? drk_krun(c, x, n, 1) : drk_run(c, x, n)))
                 c->on = 0;
             drk_tone(c, x, n);
             int32_t e0, a0, a1;
@@ -557,7 +729,7 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
                 c->fade = c->flen = DRK_CHOKE;   /* a recorded hit's end */
             else if (c->fade && (c->fade -= (int32_t)n) <= 0)
                 c->fade = 0, c->on = 0;
-            if (c->e.e < DRE_LOW || (c->s->loop_at && c->t >= DR_LIFE))   /* (a one-shot: as long as its take) */
+            if (c->e.e < DRE_LOW || ((c->kx ? c->lmode : c->s->loop_at != 0) && c->t >= DR_LIFE))   /* (a one-shot: as long as its take) */
                 c->on = 0;
             if (c->dry && c->on) {               /* ran dry all the same: the held sample eases out */
                 c->on = 0;
@@ -578,6 +750,185 @@ static __attribute__((noinline)) void drk_render(track_t *t, int32_t *out, uint3
             drk_unring(c);
         c->last = c->on ? s : 0;
     }
+    dlk_out(y, out, n, m, p);
+}
+
+/* ---- Keys: a key on its voice's channel ---- */
+/* the zone for note: of the Keys pads whose keys hold it the nearest root, else the nearest root of all (a tie: the
+ * lower pad); DRK_NPAD none */
+static uint32_t drk_zone(const drk_part_t *K, uint32_t note)
+{
+    uint32_t best = DRK_NPAD, bd = 0xFFu, bin = 0;
+    for (uint32_t p = 0; p < DRK_NPAD; p++) {
+        const drk_pad_t *h = drk_h(K, p);
+        if (!drk_iskey(h))
+            continue;
+        const drk_padx_t *x = drk_x(h);
+        uint32_t in = note >= x->lo && note <= x->hi, d = note > x->root ? note - x->root : x->root - note;
+        if (in > bin || (in == bin && d < bd)) {
+            best = p;
+            bd = d;
+            bin = in;
+        }
+    }
+    return best;
+}
+/* a block's attack step (Q24), a block's decay / release factor to -60 dB in ms (Q16) */
+static int32_t drk_eatt(uint32_t ms)
+{
+    uint32_t b = ms * (FS / 1000u) / CTL;
+    return b ? (int32_t)((1u << 24) / b) : 1 << 24;
+}
+static int32_t drk_efall(uint32_t ms)
+{
+    if (!ms)
+        return 0;
+    float f = dlk_exp2(-9.9658f * (float)CTL / ((float)ms * (float)FS / 1000.0f));
+    return (int32_t)(f * 65535.0f);
+}
+/* voice v's key: its zone's take on the voice's channel */
+static void drk_key(track_t *t, voice_t *v)
+{
+    drk_part_t *K = drk_of(t);
+    int16_t q[8];
+    uint32_t i = voice_ix(t, v), note = v->note, sound;
+    if (!K || K->kit < DK_USER0 || K->kit > DK_KIT_MAX || !K->any || i >= DRK_NCH ||
+        (sound = drk_zone(K, note)) >= DRK_NPAD)
+        return;
+    const drk_pad_t *s = drk_h(K, sound);
+    const drk_padx_t *x = drk_x(s);
+    const int8_t *pc = drum_offs(t)->c[sound];
+    drk_ch_t *c = &K->ch[i];
+    dlk_values(t->p, pc, sound, q);
+    c->ease = c->on || c->ease ? c->last : 0;   /* (a stolen key's step eases out) */
+    drk_unring(c);
+    /* the key from the root, the pad's own semitones and TUNE, the part's TUNE (+- 12) */
+    int32_t tune = clamp(((int32_t)note - (int32_t)x->root + s->st + pc[0]) * 16 + (q[1] - 64) * 3, -768, 384);
+    c->inc = (uint32_t)((float)s->inc * 2.0f * dlk_exp2((float)tune / 192.0f));
+    c->ph = 0;
+    c->key = 1;
+    drk_start(c, K, sound, s);
+    int32_t dark = v->vel < 80u ? (int32_t)(80u - v->vel) / 2 : 0, tv = clamp(q[2] - 64 + s->tone - dark, -64, 63);
+    c->lk = tv < 0 ? dr_lp1(dr_exp(s->pivot, tv, 18)) : DRK_LPOFF;
+    c->hk = tv > 0 ? dr_lp1(s->pivot) : 0;
+    c->hv = tv > 0 ? tv : 0;
+    c->lp = c->hs = 0;
+    c->gain = (int32_t)(((int64_t)dr8_level(v->vel, q[5]) * s->out) >> 12);
+    c->tg = s->gain;
+    c->level = (uint8_t)(127 - pc[3]);
+    c->lane = (uint8_t)drum_user_lane(t, DRUM_USER_C4 + sound);
+    c->snap = 0;
+    c->att = 0;
+    c->left = 0;
+    c->ea = drk_eatt(x->att);
+    c->ed = drk_efall(x->dec);
+    c->er = drk_efall(x->rel);
+    c->es = (int32_t)((((uint32_t)x->sus << 14) / 1000u) << 10);   /* (x 1000 would not fit 32 bits) */
+    c->env = 0;
+    c->est = 0;
+    c->fade = c->flen = 0;
+    c->a = -1;
+    c->t = 0;
+    c->sound = (uint8_t)sound;
+    c->on = 1;
+}
+/* the ADSR one block on (held: the key down) */
+static void drk_adsr(drk_ch_t *c, int held)
+{
+    if (!held && c->est < 3u)
+        c->est = 3;
+    if (c->est == 0u) {
+        c->env += c->ea;
+        if (c->env >= 1 << 24) {
+            c->env = 1 << 24;
+            c->est = 1;
+        }
+    } else if (c->est == 1u) {
+        int32_t d = (int32_t)(((uint32_t)((c->env - c->es) >> 8) * (uint32_t)c->ed) >> 8);
+        c->env = c->es + d;
+        if (d < 256) {
+            c->env = c->es;
+            c->est = 2;
+        }
+    } else if (c->est == 3u) {
+        c->env = (int32_t)(((uint32_t)(c->env >> 8) * (uint32_t)c->er) >> 8);
+    }
+}
+/* voice v's channel, once a control tick on the audio's own core before the renders: 1 while it sounds. A card key
+ * that loops past its head claims the next pass's ring here (never on CPU1: rings are claimed on one core) */
+static int drk_key_amp(track_t *t, voice_t *v)
+{
+    drk_part_t *K = drk_part(trk_ix(t));
+    uint32_t i = voice_ix(t, v);
+    if (!drk_live(K, t->p) || i >= DRK_NCH || !K->ch[i].key)
+        return 0;
+    drk_ch_t *c = &K->ch[i];
+    if (c->on && c->tail && c->lmode && !c->lhead) {
+        uint32_t at = c->first + c->lsl;
+        if (v->gate && !c->ring2 && c->idx >= c->lat)
+            c->ring2 = drk_ring_get(c->rslot, at < c->hn ? c->hn : at, &c->req2);
+        else if (!v->gate && c->ring2 && drk_rings) {
+            drk_rings->r[c->ring2 - 1u].req = 0;
+            c->ring2 = 0;
+        }
+    }
+    return c->on || c->ease;
+}
+/* voice v's channel, one block: the take, TONE, the ADSR at its level, a stolen step easing out, the kit's output */
+static __attribute__((noinline)) void drk_key_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m,
+                                                     const int16_t *p)
+{
+    drk_part_t *K = drk_part(trk_ix(t) % NPART);
+    uint32_t i = voice_ix(t, v);
+    int32_t y[CTL] = {0}, x[CTL], s = 0, dried = 0;
+    if (!drk_live(K, p) || i >= DRK_NCH)
+        return;
+    drk_ch_t *c = &K->ch[i];
+    if (!c->key || (!c->on && !c->ease))
+        return;
+    if (c->on) {
+        int held = v->gate != 0;
+        if (c->tail && !c->fade && drk_low(c, n)) {   /* the card fell behind: faded before it runs dry */
+            c->fade = c->flen = DRK_CHOKE;
+            if (drk_rings)
+                drk_rings->under++;
+        }
+        if (!drk_krun(c, x, n, held))
+            c->on = 0;
+        drk_tone(c, x, n);
+        drk_adsr(c, held);
+        int32_t a0, a1 = mulq15(mulq15(c->gain, dsk_level(p, c->lane, c->level)), c->env >> 9);
+        a0 = c->a < 0 ? 0 : c->a;               /* (the attack from silence) */
+        c->a = a1;
+        for (uint32_t k = 0; k < n; k++) {
+            s = (int32_t)(((int64_t)x[k] * (a0 + (((a1 - a0) * (int32_t)k) >> CTL_LOG2)) * c->tg) >> 25);
+            if (c->fade)
+                s = c->fade > (int32_t)k ? (int32_t)(((int64_t)s * (c->fade - (int32_t)k)) / c->flen) : 0;
+            y[k] += s;
+        }
+        c->t += n;
+        if (c->fade && (c->fade -= (int32_t)n) <= 0)
+            c->fade = 0, c->on = 0;
+        if (c->est == 3u && c->env < 1 << 10)   /* released to -84 dB */
+            c->on = 0;
+        if (c->dry && c->on) {                   /* ran dry all the same: the held sample eases out */
+            c->on = 0;
+            dried = 1;
+            if (!c->fade && drk_rings)
+                drk_rings->under++;
+        }
+    }
+    for (uint32_t k = 0; c->ease && k < n; k++) {
+        y[k] += c->ease;
+        c->ease -= c->ease >> DLK_EASE;
+        if (c->ease > -(1 << DLK_EASE) && c->ease < (1 << DLK_EASE))
+            c->ease = 0;
+    }
+    if (dried)
+        c->ease += s;
+    if (!c->on && (c->ring || c->ring2))
+        drk_unring(c);
+    c->last = c->on ? s : 0;
     dlk_out(y, out, n, m, p);
 }
 

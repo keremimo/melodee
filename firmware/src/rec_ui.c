@@ -31,8 +31,8 @@
                                                          * the card takes ~100 ms: 4096 samples a poll fell behind) */
 #define KT_RING 16384u                                  /* the take's ring (bytes): 186 ms the main loop may fall behind */
 #define KT_SPARE 4096u                                  /* arena bytes left free beside the take's stage */
-static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav, src, hrec; int16_t prev; uint32_t t, f, fed; } ks;
-enum { KR_PAD, KR_SRC, KR_REC, KR_CARD };                  /* the sheet's rows (Clear pad, Delete kit after them) */
+static struct { uint8_t on, slot, pad, saving, msg, trk, held, stop, prep, load, wav, src, hrec, snd, sndw; int16_t prev; uint32_t t, f, fed; } ks;
+enum { KR_PAD, KR_SRC, KR_REC, KR_SND, KR_CARD };                  /* the sheet's rows (Clear pad, Delete kit after them) */
 #define KR_EDIT (KT_CARD() ? KR_CARD + 1u : KR_CARD)    /* Edit pad... (Clear pad, Delete kit after it) */
 #if MELODEE_SD
 static int card_ready(void);                            /* card.c */
@@ -52,8 +52,15 @@ enum { KLD_OFF, KLD_PREP, KLD_FEED, KLD_END };              /* ks.load: From car
 static volatile struct { uint8_t note, down, news, rel, rels; uint32_t t; } kh;   /* (rel: a note let go: its pad
                                                   * the last struck one's, the press ends: kit_rec_poll) */
 static const sheet_row_t SHEET_KIT[], SHEET_KITC[];
+#define KS_PAR 10u                                      /* Sound's rows from the synth, at most (its rec_par) */
+static sheet_row_t ks_rows[1u + KS_PAR];                /* Sound: the Pad, then the synth's rows */
+static char ks_lab[KS_PAR][MOD3_RP_TEXT];
 static uint8_t ped_on(void);                            /* rec_edit_ui.c: Edit pad is open */
-static int kt_sheet_on(void) { return (pop.on == POP_SHEET && (pop.rows == SHEET_KIT || pop.rows == SHEET_KITC)) || ped_on(); }
+static int kt_sheet_on(void)
+{
+    return (pop.on == POP_SHEET && (pop.rows == SHEET_KIT || pop.rows == SHEET_KITC || pop.rows == ks_rows)) || ped_on();
+}
+static int32_t kt_par(uint32_t row, int32_t turn, char *label, char *value);
 static void kit_rec_hear(const track_t *t, uint32_t note, uint32_t vel)
 {
     if (!ks.on || t != &trk[ks.trk] || pads_rec(t) < 0)
@@ -89,8 +96,8 @@ static void kt_sheet(uint32_t sel)
         int32_t v = kt_value(ks.slot);
         str_cpy(t, d && d->fmt == F_ENUM && d->names && v >= d->min && v <= d->max ? d->names[v] : "", 6);
     }
-    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 8u);
-    else sheet_open(t, "record", SHEET_KIT, 6u);
+    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 9u);
+    else sheet_open(t, "record", SHEET_KIT, 7u);
     pop.sel = (uint8_t)sel;
 }
 /* the synth's rec_stream (MOD3_TS_*): MOD3_TK_* */
@@ -124,6 +131,8 @@ static void kt_release(void)
     resource_release(RES_KIT_TAKE);
     resource_release(RES_KIT_STAGE);
     UA_MEMORY_GUARD_ON();
+    (void)kt_par(ks.snd || ks.sndw ? MOD3_RP_COMMIT : MOD3_RP_DROP, 0, 0, 0);
+    ks.snd = ks.sndw = 0;
     ks.on = 0;
     take_src = take_mute = 0;
     if (ks.prev && !rec_used(ks.slot) && pads_rec(&trk[ks.trk]) == (int32_t)ks.slot)
@@ -237,6 +246,7 @@ static void kt_pad_to(uint32_t pad)                     /* the Pad: a take waiti
 {
     uint8_t st = kt.state;
     if (pad == ks.pad) return;
+    if (ks.snd && kt_par(MOD3_RP_COMMIT, 0, 0, 0) < 0) ui_message("NOT SAVED");   /* (Sound's edits of the pad left) */
     if (st == KT_ARMED) kt_stop();
     ks.pad = (uint8_t)pad;
     ks.msg = MOD3_TK_NONE;
@@ -309,6 +319,68 @@ static void kt_wav_load(void)                           /* From card's OCT+: the
     kt_sheet(KR_CARD);
 }
 #endif
+/* Sound: the Pad's sound settings, the synth's rows (rec_par: MODE, ROOT, LOOP, the Keys ADSR); its turns sound at
+ * once, written into the pad's record when Sound is left (OCT- back to the sheet: "Saving" drawn first) or the Pad
+ * changes */
+static int32_t kt_par(uint32_t row, int32_t turn, char *label, char *value)
+{
+    uint32_t e = eng_idx(trk[ks.trk].eng_req);
+    const engine_t *g = ENGINES[e];
+    if (mod_idle(e) || !g->rec_par) return row >= MOD3_RP_DROP ? 0 : -1;
+    return MOD_MAIN(e, g->rec_par(ks.slot, ks.pad, row, turn, label, value));
+}
+static void kt_snd_build(void);
+static void kt_par_v(uint32_t k, char *b) { b[0] = 0; (void)kt_par(k, 0, 0, b); }
+static void kt_par_turn(uint32_t k, int32_t s)
+{
+    int32_t n = kt_par(k, s, 0, 0);
+    if (n != (int32_t)pop.n - 1) kt_snd_build();        /* (Mode, Loop: rows come and go) */
+}
+#define KT_PAR(k) static void kt_p##k##_v(char *b) { kt_par_v(k, b); } static void kt_p##k##_t(int32_t s) { kt_par_turn(k, s); } \
+    static void kt_p##k##_a(void) { kt_par_turn(k, 1); kt_snd_build(); }
+KT_PAR(0) KT_PAR(1) KT_PAR(2) KT_PAR(3) KT_PAR(4) KT_PAR(5) KT_PAR(6) KT_PAR(7) KT_PAR(8) KT_PAR(9)
+#undef KT_PAR
+static void (*const KT_PV[KS_PAR])(char *) = {kt_p0_v, kt_p1_v, kt_p2_v, kt_p3_v, kt_p4_v, kt_p5_v, kt_p6_v, kt_p7_v, kt_p8_v, kt_p9_v};
+static void (*const KT_PT[KS_PAR])(int32_t) = {kt_p0_t, kt_p1_t, kt_p2_t, kt_p3_t, kt_p4_t, kt_p5_t, kt_p6_t, kt_p7_t, kt_p8_t, kt_p9_t};
+static void (*const KT_PA[KS_PAR])(void) = {kt_p0_a, kt_p1_a, kt_p2_a, kt_p3_a, kt_p4_a, kt_p5_a, kt_p6_a, kt_p7_a, kt_p8_a, kt_p9_a};
+static void kt_snd_pad_turn(int32_t s)
+{
+    kt_pad_turn(s);
+    kt_snd_build();
+}
+static void kt_snd_pad_act(void) { kt_snd_pad_turn(1); }
+static void kt_snd_build(void)
+{
+    int32_t n = kt_par(0, 0, 0, 0);
+    uint32_t sel = pop.rows == ks_rows ? pop.sel : 1u;   /* (OCT+ closed the sheet before its act: the row it was on) */
+    n = n < 0 ? 0 : n > (int32_t)KS_PAR ? (int32_t)KS_PAR : n;
+    ks_rows[0] = (sheet_row_t){"Pad", kt_pad_v, kt_snd_pad_turn, kt_snd_pad_act, 0};
+    for (uint32_t k = 0; k < (uint32_t)n; k++) {
+        ks_lab[k][0] = 0;
+        (void)kt_par(k, 0, ks_lab[k], 0);
+        ks_rows[1u + k] = (sheet_row_t){ks_lab[k], KT_PV[k], KT_PT[k], KT_PA[k], 0};
+    }
+    if (pop.on != POP_SHEET || pop.rows != ks_rows) {
+        char t[12];
+        str_cpy(t, pads_name(&trk[ks.trk], ks.pad), 8);
+        sheet_open(t, "sound", ks_rows, 1u + (uint32_t)n);
+    }
+    pop.n = (uint8_t)(1u + (uint32_t)n);
+    pop.sel = (uint8_t)(sel < pop.n ? sel : pop.n - 1u);
+}
+static void kt_snd_v(char *b)
+{
+    if (ks.sndw) { str_cpy(b, "Saving", 10); return; }
+    b[0] = 0;
+    if (kt_taken()) (void)kt_par(0, 0, 0, b);           /* (its first row: Drums, Keys) */
+}
+static void kt_snd(void)                                /* Sound's OCT+ */
+{
+    if (kt.state != KT_OFF || ks.load || ks.sndw) { kt_sheet(KR_SND); return; }
+    if (kt_par(0, 0, 0, 0) <= 0) { kt_sheet(KR_SND); return; }   /* (an empty Pad: nothing to set) */
+    ks.snd = 1;
+    kt_snd_build();
+}
 static void kt_del(void) { kt_stop(); confirm_open(CF_DEL_KIT, ks.slot); }
 static void kit_rec_delete(uint32_t u)                  /* CF_DEL_KIT's answer (ui_input.c) */
 {
@@ -334,13 +406,13 @@ static void kt_new_card(void)                           /* New card kit: a folde
 #include "rec_edit_ui.c"
 #define KT_EDIT_ROW {"Edit pad\x85", 0, 0, ped_open, 0},
 static const sheet_row_t SHEET_KIT[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0}, {"Source", kt_src_v, kt_src_turn, kt_src_act, 0},
-                                        {"Record", kt_rec_v, 0, kt_arm, 0},
+                                        {"Record", kt_rec_v, 0, kt_arm, 0}, {"Sound\x85", kt_snd_v, 0, kt_snd, 0},
                                         KT_EDIT_ROW
                                         {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT}};
 #if MELODEE_SD
 static const sheet_row_t SHEET_KITC[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_act, 0},
                                          {"Source", kt_src_v, kt_src_turn, kt_src_act, 0}, {"Record", kt_rec_v, 0, kt_arm, 0},
-                                         {"From card", kt_wav_v, kt_wav_turn, kt_wav_load, 0},
+                                         {"Sound\x85", kt_snd_v, 0, kt_snd, 0}, {"From card", kt_wav_v, kt_wav_turn, kt_wav_load, 0},
                                          KT_EDIT_ROW
                                          {"Clear pad", 0, 0, kt_clear, SR_RED}, {"Delete kit", 0, 0, kt_del, CF_DEL_KIT},
                                          {"New card kit", 0, 0, kt_new_card, 0}};
@@ -427,7 +499,18 @@ static void kit_rec_poll(void)
 }
 static void kit_rec_step(void)
 {
+    if (ks.snd && !(pop.on == POP_SHEET && pop.rows == ks_rows)) {   /* Sound left: back to the sheet, its edits kept */
+        ks.snd = 0;
+        if (pop.on == POP_NONE) { ks.sndw = 1; kt_sheet(KR_SND); return; }
+        (void)kt_par(MOD3_RP_COMMIT, 0, 0, 0);
+    }
     if (!kt_sheet_on()) { kt_release(); return; }
+    if (ks.sndw) {                                      /* "Saving" drawn first, then the record written */
+        if (!kt_drawn()) return;
+        ks.sndw = 0;
+        if (kt_par(MOD3_RP_COMMIT, 0, 0, 0) < 0) ui_message("NOT SAVED");
+        return;
+    }
     if (ped.on) { ped_poll(); return; }                 /* (Edit pad: its job, its sheet) */
     if ((kt.state != KT_OFF || ks.load) && transport_busy() && (!kt.lane || kt.state == KT_PREP || ks.load))
         kt_stop();                                      /* (a take from a track or the mix goes on with the song) */

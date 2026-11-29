@@ -25,15 +25,21 @@ static int drk_pad_check(const uint8_t *secs, uint32_t nsec, uint32_t len)
     int bad = drk_pad_head(H);
     if (bad)
         return bad;
-    uint32_t slices = len / 8u, k = DRK_FIRST, idx = 0, looped = !H->loop_at;
+    if (len < H->bytes)
+        return 1;
+    /* (PAD3: the loop's start and the trim's at their slices' first samples, as for a PAD2 looped tail) */
+    uint32_t v3 = drk_v3(H), lp = v3 ? drk_x(H)->lmode : H->loop_at != 0, ts = v3 ? drk_x(H)->tstart : 0u;
+    uint32_t first = drk_first(H), slices = len / 8u, k = first, idx = 0, looped = !lp, trimmed = !ts;
     while (idx < H->n) {
         const uint32_t *w = k < slices ? drk_slice_at(secs, nsec, k) : 0;
         if (!w)
             return 6;
-        if (H->loop_at && k == DRK_FIRST + H->loop_slice)
+        if (lp && k == first + H->loop_slice)
             looped = idx == H->loop_at;
+        if (ts && k == first + drk_x(H)->tslice)
+            trimmed = idx == ts;
         idx += DRK_NS[w[0] >> 30];
         k++;
     }
-    return looped ? 0 : 7;
+    return looped && trimmed ? 0 : 7;
 }

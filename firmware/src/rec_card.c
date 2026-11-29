@@ -413,8 +413,8 @@ static int rcd_ring(uint32_t k, uint32_t now)
     if (n > RCD_CHUNK) n = RCD_CHUNK;
     uint32_t mis = (rcd.from[k] + wr + n) & 63u;   /* (ends on the card's sectors: whole ones go by DMA) */
     if (n > mis + 32u) n -= mis;
-    if (!n || (n < 32u && n < left && n < m + 1u - at))
-        return 0;                                /* (a short read only to the take's end or the ring's wrap) */
+    if (!n || (n < 32u && n < left && n < m + 1u - at))   /* (a short run up to the wrap: read too) */
+        return 0;
     UINT got;
     if (f_read(&rcd.f[k], r->buf + 2u * at, n * 8u, &got) != FR_OK || got != n * 8u) {
         rcd.fails++;
@@ -595,6 +595,52 @@ static int rcd_pad_delete(uint32_t s)
         if (rcd.req[k] && (rcd.req[k] & 0xFFu) == s + 1u) rcd_close(k);
     rck_path(p, rck[c].name, (int32_t)(s % MOD3_RPAD));
     if (f_unlink(p) != FR_OK) return -1;
+    return rck_load(c);
+}
+/* ---- a card kit's pad record read, written again with a new head (mod_abi3.h host 8, rec_store.c rec_read/rec_edit) */
+static int rcd_read(uint32_t s, uint32_t off, void *dst, uint32_t n)
+{
+    char p[48];
+    FIL f;
+    UINT got = 0;
+    uint32_t c = (s - ST_NSMP) / MOD3_RPAD;
+    if (!card_ready() || !rck[c].on || rck[c].missing) return -1;
+    rck_path(p, rck[c].name, (int32_t)(s % MOD3_RPAD));
+    if (f_open(&f, p, FA_READ) != FR_OK) return -1;
+    int bad = f_lseek(&f, off) != FR_OK || f_read(&f, dst, n, &got) != FR_OK || got != n;
+    (void)f_close(&f);
+    return bad ? -1 : 0;
+}
+/* the head, then the old file from skip on, as TAKE.TMP, renamed over the pad's file as a take is; the heads read again */
+static int rcd_edit(uint32_t s, const void *head, uint32_t hn, uint32_t skip)
+{
+    char p[48], t[48];
+    FIL in;
+    uint8_t b[512];
+    UINT got, w;
+    uint32_t c = (s - ST_NSMP) / MOD3_RPAD;
+    int bad;
+    if (!card_ready() || rcd.take || !rck[c].on || rck[c].missing) return -1;
+    rck_path(p, rck[c].name, (int32_t)(s % MOD3_RPAD));
+    rck_path(t, rck[c].name, (int32_t)MOD3_RPAD);
+    if (f_open(&in, p, FA_READ) != FR_OK) return -1;
+    if (f_lseek(&in, skip) != FR_OK || f_open(&rcd.tf, t, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+        (void)f_close(&in);
+        return -1;
+    }
+    bad = f_write(&rcd.tf, head, hn, &w) != FR_OK || w != hn;
+    while (!bad) {
+        if (f_read(&in, b, sizeof b, &got) != FR_OK) { bad = 1; break; }
+        if (!got) break;
+        bad = f_write(&rcd.tf, b, got, &w) != FR_OK || w != got;
+        fm1_wdt_feed();
+    }
+    (void)f_close(&in);
+    if (f_close(&rcd.tf) != FR_OK || bad) { (void)f_unlink(t); return -1; }
+    for (uint32_t k = 0; k < MOD3_RING_N; k++)   /* (a ring reading the pad's old file: its hit fades) */
+        if (rcd.req[k] && (rcd.req[k] & 0xFFu) == s + 1u) rcd_close(k);
+    (void)f_unlink(p);
+    if (f_rename(t, p) != FR_OK) { (void)f_unlink(t); return -1; }
     return rck_load(c);
 }
 static void rcd_hooks(void) { rcd.hooked = 1; }

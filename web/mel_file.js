@@ -227,7 +227,7 @@ export function cmDecode(src, n, kit = false) { const c = new Decoder(src), d = 
 export const REC_BYTES = 27904, KIT_MAX = 88 + 108 * 4056;   // (a kit's blob: its head and the FM-1's whole store)
 export const KIT_FIRST = 9, KIT_COUNT = 8;       // KIT 1..8 are the drum engine's E0 values 9..16 (eng_drum.c DK_USER0)
 const FUN_AT = 8, FUN_BYTES = 13212, TAIL_AT = FUN_AT + FUN_BYTES;
-const FUN_MAGIC = 0x46554E49, FBKS = 0x534B4246, KIT_MAGIC = 0x3254494B, PAD_MAGIC = 0x32444150, PJ_MAGIC = 0x314A5048, PZ_MAGIC = 0x324A5048, PZ_RAW = 0x80000000;
+const FUN_MAGIC = 0x46554E49, FBKS = 0x534B4246, KIT_MAGIC = 0x3254494B, PAD_MAGIC = 0x32444150, PAD3_MAGIC = 0x33444150, PJ_MAGIC = 0x314A5048, PZ_MAGIC = 0x324A5048, PZ_RAW = 0x80000000;
 const NPART = 4, NTRK = 8, NPAT = 16, NSTEP = 64, MOTION_MAX = 64, CHAIN_ROWS = 64, CHAIN_OLD_ROWS = 16, CHAIN_OLD_BYTES = 36, FM6_NFN = 16;
 const NAME_LEN = 12;
 // the kits' synth by its ID (firmware/modules/shipped.h: DRUM's, Melodee's key and "drum"). A synth's ID: its 8 bytes
@@ -433,7 +433,8 @@ export function kitCheck(bytes) {                // what any reader can tell of 
   let at = KIT_HEAD;
   for (let p = 0; p < KIT_PADS; p++) {
     const n = u32(bytes, 20 + 4 * p);
-    if (n && (n < PAD_HEAD + 8 || n % 8 || at + n > bytes.length || u32(bytes, at) !== PAD_MAGIC)) bad();
+    const m = n >= PAD_HEAD ? u32(bytes, at) : 0, head = m === PAD3_MAGIC ? 128 : PAD_HEAD;   // (PAD3: Keys, loop, trim)
+    if (n && (n < head + 8 || n % 8 || at + n > bytes.length || (m !== PAD_MAGIC && m !== PAD3_MAGIC))) bad();
     at += n;
   }
   if (at !== bytes.length) bad();

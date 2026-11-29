@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
-/* Edit pad (mod_abi3.h host 7 rec_edit, the firmware's Record kit sheet: rec_edit_ui.c): a kit's pad record edited on
+/* Edit pad (mod_abi3.h host 8 rec_job, the firmware's Record kit sheet: rec_edit_ui.c): a kit's pad record edited on
  * the device, in the main loop, a step a call. The record is read where it is (the flash's sectors in place; a card
  * kit's head in the host's RAM, the rest through a ring the host fills, claimed from the main loop as a hit claims one
  * from the audio), decoded slice by slice exactly as drum_real.c plays it, and every 'cpk' slices the predictor is
  * kept (a checkpoint, in the host's RAM: mem), so that any sample is reached again by decoding at most cpk slices.
- * What the trim and the level are now (kd_head_get / kd_head_put: the one place that knows which header fields hold
- * them) is changed in the header alone (SAVE: the slices copied as they are); what changes the samples (REVERSE, FADE,
- * CROP, CHOP) decodes them, changes them and encodes them again (drum_enc.c, as a take: kit_take_core.c), into a new
+ * The trim and the level live in the PAD3 header (drum_kit.h drk_padx_t tstart, tslice, th, tw, tend; gain): HEAR puts
+ * them in the pad's sheet copy (kit_take.c kp_put: drum_real.c drk_ed, the hits play it at once), SAVE writes that copy
+ * into the record (kp_commit: the host's rec_edit, the header alone, a PAD2 record made a PAD3 one); what changes the
+ * samples (REVERSE, FADE, CROP, CHOP) decodes them, changes them and encodes them again (drum_enc.c, as a take:
+ * kit_take_core.c; a PAD3 record's own fields kept, its trim the whole new take), into a new
  * record through the host's take calls: the old record plays until the new one is published (the store's copy on
  * write, the card's TAKE.TMP renamed over the pad's file). REVERSE reads the take backwards a segment at a time (each
- * from its checkpoint), so no step needs more RAM than mem. HEAR arms the player's audition (drum_real.c drk_pv). */
+ * from its checkpoint), so no step needs more RAM than mem. */
 #if MOD_SIDE
 #define kd_h_begin(s) mod_host->take_begin(s)
 #define KD_MS() (*mod_host->ms)
@@ -21,7 +23,6 @@
 #define KD_CPB 32u                                      /* a checkpoint's bytes */
 #define KD_NCP 256u                                     /* checkpoints at most */
 #define KD_CHUNK 256u                                   /* samples a pass of the step's loop */
-#define KD_RAW 64u                                      /* a card audition's slices in RAM (drk_pv.raw) */
 #define KD_ROOM (-(int32_t)MOD3_TK_ROOM)
 #define KD_FAIL (-(int32_t)MOD3_TK_FLASH)
 typedef struct {
@@ -33,6 +34,8 @@ _Static_assert(sizeof(kd_cp_t) == KD_CPB, "a checkpoint");
 static struct {
     uint32_t u, pad, slot, card, op, phase, live;       /* the record: kit, pad, record slot, on the card; the job */
     drk_pad_t H;                                        /* its header as it was read */
+    drk_padx_t X;                                       /* .. a PAD3 one's own fields (a PAD2 one's: drk_x_init's) */
+    uint32_t v3;                                        /* a PAD3 record */
     uint8_t secs[MOD3_REC_LIST];                        /* .. its sectors (the flash's), copied: the list moves */
     uint32_t nsec;
     /* the reader */
@@ -59,21 +62,12 @@ static struct {
     uint8_t peaks[MOD3_ED_PEAKS];
 } kd;
 
-/* ---- the trim and the level in the header: until the pad header carries a trim start (phase 3's layout), the
- * start lives in the edit alone (CROP makes it the take's), the end is the take's length (the slices after it stay,
- * unplayed, until a CROP frees them), the level is the take's gain */
-#define KD_HEAD_START 0                                 /* the header keeps a trim start */
-static void kd_head_get(const drk_pad_t *H, int32_t *start, int32_t *end, uint32_t *gain)
+/* ---- the trim and the level as the record keeps them */
+static void kd_head_get(int32_t *start, int32_t *end, uint32_t *gain)
 {
-    *start = 0;
-    *end = (int32_t)H->n;
-    *gain = H->gain;
-}
-static void kd_head_put(drk_pad_t *H, int32_t start, int32_t end, uint32_t gain)
-{
-    (void)start;
-    H->n = (uint32_t)end;
-    H->gain = (uint16_t)gain;
+    *start = (int32_t)kd.X.tstart;
+    *end = (int32_t)kd.X.tend;
+    *gain = kd.H.gain;
 }
 /* the level as 0.1 dB (the take's peak to full scale: 0) and back */
 static int32_t kd_db(uint32_t gain)
@@ -181,7 +175,7 @@ static void kd_restart(void)
 {
     static const int32_t h0[4] = {0, 0, 0, 0}, w0[4] = {0, 0, -(1 << 13), 1 << 14};
     kd_state(h0, w0, 0);
-    kd_read_at(DRK_FIRST);
+    kd_read_at(drk_first(&kd.H));
 }
 static void kd_slice(uint32_t hi, uint32_t lo)
 {
@@ -213,7 +207,7 @@ static void kd_slice(uint32_t hi, uint32_t lo)
 /* the slice boundary's checkpoint, while SCAN makes them */
 static void kd_mark(void)
 {
-    if (kd.scanned || kd.cps >= kd.ncp || (kd.k - DRK_FIRST) % kd.cpk || (kd.cps && kd.cp[kd.cps - 1u].k == kd.k)) return;
+    if (kd.scanned || kd.cps >= kd.ncp || (kd.k - drk_first(&kd.H)) % kd.cpk || (kd.cps && kd.cp[kd.cps - 1u].k == kd.k)) return;
     kd_cp_t *c = &kd.cp[kd.cps++];
     c->k = kd.k; c->idx = kd.idx;
     for (uint32_t i = 0; i < 4u; i++) { c->h[i] = (int16_t)kd.h[i]; c->w[i] = kd.w[i]; }
@@ -269,6 +263,7 @@ static int kd_open(uint32_t pad, uint32_t loop)
     if (kd.card && kt_h_card() <= 0) { kt_h_abort(); return KD_FAIL; }
     tk_begin(slot, pad, (uint32_t)room, kd.card);
     tk.half = 0;                                        /* (the take's own rate kept) */
+    if (kd.v3) tk.off = tk.hb = DRK_PAD3_BYTES;          /* (a PAD3 record's own fields kept: its header) */
     dke_begin(&tk.e, kd.card ? TK_SNR_CARD : TK_SNR, loop);
     kd.loop = loop;
     return 0;
@@ -281,25 +276,37 @@ static int kd_feed(const int16_t *x, uint32_t n)
  * sample: the encoder's), published. 0 */
 static int kd_close(uint32_t gain)
 {
-    drk_pad_t H = kd.H;
-    uint32_t n;
+    drk_pad3_t H;
+    uint32_t n, lat;
     tk.on = 0;
     if (!tk.end) tk_encode(1);
     n = tk.kept < tk.wpos ? tk.kept : tk.wpos;
     kd_unring();                                        /* (a card's pad file is renamed over: none open) */
     if (tk.end || !n) { kt_h_abort(); return tk.end == KM_ROOM ? KD_ROOM : KD_FAIL; }
-    H.n = n;
-    H.pad = (uint8_t)tk.pad;
-    H.gain = (uint16_t)gain;
-    H.loop_at = H.loop_slice = 0;
-    for (uint32_t i = 0; i < 8u; i++) H.loop[i] = 0;
-    if (kd.loop && tk.e.o.loop_at && tk.e.o.loop_at < n) {
-        H.loop_at = tk.e.o.loop_at;
-        H.loop_slice = tk.e.o.loop_slice;
-        for (uint32_t i = 0; i < 8u; i++) H.loop[i] = tk.e.o.loop[i];
+    H.b = kd.H;
+    H.x = kd.X;
+    H.b.n = n;
+    H.b.pad = (uint8_t)tk.pad;
+    H.b.gain = (uint16_t)gain;
+    H.b.loop_at = H.b.loop_slice = 0;
+    for (uint32_t i = 0; i < 8u; i++) H.b.loop[i] = 0;
+    lat = kd.loop && tk.e.o.loop_at && tk.e.o.loop_at < n ? tk.e.o.loop_at : 0u;
+    if (lat) {
+        H.b.loop_at = lat;
+        H.b.loop_slice = tk.e.o.loop_slice;
+        for (uint32_t i = 0; i < 8u; i++) H.b.loop[i] = tk.e.o.loop[i];
     }
-    if (!H.loop_at) H.dark = 0;
-    int rc = kt_h_write(0, &H, sizeof H);
+    if (!lat) H.b.dark = 0;
+    if (kd.v3) {                                        /* (the trim the whole new take; the loop's end moved with it) */
+        drk_padx_t *x = &H.x;
+        uint32_t lend = kd.op == MOD3_ED_CROP && x->lend > (uint32_t)kd.start ? x->lend - (uint32_t)kd.start : x->lend;
+        x->tstart = x->tslice = 0;
+        x->tend = n;
+        for (uint32_t i = 0; i < 4u; i++) { x->th[i] = 0; x->tw[i] = i == 2u ? -(1 << 13) : i == 3u ? 1 << 14 : 0; }
+        x->lend = lat && lend > lat && lend <= n ? lend : n;
+        if (!lat) x->lmode = DRK_LOOP_OFF;
+    }
+    int rc = kt_h_write(0, &H, kd.v3 ? DRK_PAD3_BYTES : DRK_PAD_BYTES);
     if (!rc) rc = kt_h_end(tk.slot, tk.off);
     if (rc) { if (rc != -2) kt_h_abort(); return rc == -5 ? KD_ROOM : KD_FAIL; }
     return 0;
@@ -317,8 +324,8 @@ static int kd_bind(const mod_edit_v3 *e)
     kd.card = u >= DK_NUSER;
     if (kd.card) {
         const mod_cpad_v3 *cp = drk_rings ? kd_cpad() : 0;
-        uint32_t more;
-        if (!cp || !drk_card_head(cp, &more)) return -1;
+        uint32_t more, hs;
+        if (!cp || !drk_card_head(cp, &more, &hs)) return -1;
         H = (const drk_pad_t *)(const void *)cp->head;
         kd.nsec = 0;
     } else {
@@ -329,8 +336,11 @@ static int kd_bind(const mod_edit_v3 *e)
         H = (const drk_pad_t *)(const void *)DRK_SEC(kd.secs[0]);
     }
     if (drk_pad_head(H)) return -1;
-    if (kd.scanned && (kd.H.n != H->n || kd.H.gain != H->gain || kd.H.loop_at != H->loop_at)) kd.scanned = 0;
+    if (kd.scanned && (kd.H.n != H->n || kd.H.bytes != H->bytes)) kd.scanned = 0;   /* (another take: read again) */
     kd.H = *H;
+    kd.v3 = drk_v3(H);
+    if (kd.v3) memcpy(&kd.X, drk_x(H), sizeof kd.X);
+    else drk_x_init(&kd.X, H->n);
     kd.live = 1;
     return 0;
 }
@@ -355,7 +365,14 @@ static uint32_t kd_prog(void)
 }
 
 /* ---- the jobs, a step at a time ---- */
-enum { KJ_SCAN, KJ_HITS, KJ_OPEN, KJ_RUN, KJ_CLOSE, KJ_PEEK, KJ_RAW, KJ_COPY, KJ_END };
+enum { KJ_SCAN, KJ_HITS, KJ_OPEN, KJ_RUN, KJ_CLOSE, KJ_PEEK, KJ_END };
+/* the pad's sheet copy (drk_ed) let go before a job writes a new record: another pad's edits written first */
+static void kd_ed_release(void)
+{
+    if (!drk_ed.on) return;
+    if (kp.dirty && (kp.u != kd.u || kp.pad != kd.pad)) (void)kp_commit();
+    else kp_drop();
+}
 /* the samples of output j: [lo, hi) of the take, its pad */
 static void kd_out(uint32_t j)
 {
@@ -393,7 +410,7 @@ static int32_t kd_fade(uint32_t i)
 static void kd_phase0(void)
 {
     uint32_t op = kd.op;
-    kd.phase = op == MOD3_ED_SCAN ? KJ_END : op == MOD3_ED_HEAR ? KJ_PEEK : op == MOD3_ED_SAVE ? KJ_COPY :
+    kd.phase = op == MOD3_ED_SCAN ? KJ_END : op == MOD3_ED_HEAR || op == MOD3_ED_SAVE ? KJ_PEEK :
                op == MOD3_ED_NORM ? KJ_RUN : op == MOD3_ED_CHOP && !kd.fa ? KJ_HITS : KJ_OPEN;
     kd.col = 0;
     kd.cmax = 0;
@@ -526,51 +543,10 @@ static int32_t kd_piece(void)
             kd.end -= kd.start;
             kd.start = 0;
         }
-        kd.scanned = 0;                                 /* (another record now: read again, heard again) */
-        drk_pv.on = 0;
+        kd.scanned = 0;                                 /* (another record now: read again) */
         return MOD3_ED_DONE;
-    case KJ_COPY: {                                     /* SAVE: the slices as they are, a new header */
-        uint32_t *pg = (uint32_t *)(void *)kd.buf, np = 0;
-        int32_t s, e;
-        uint32_t g;
-        if (kd.at == (uint32_t)kd.start && !tk.on) {    /* (first: the take begun, the reader at the take's start) */
-            kd_head_get(&kd.H, &s, &e, &g);
-            if (s == kd.start && e == kd.end && g == kd_gain(kd.gain)) return MOD3_ED_DONE;   /* (nothing changed) */
-            if ((r = kd_open(kd.pad, 0)) != 0) return r;
-            kd_restart();
-            kd.at = 0;
-            kd.cut[0] = 0;                              /* (cut[0]: the samples the slices copied hold) */
-            kd.cut[1] = KD_HEAD_START ? kd.H.n : (uint32_t)kd.end;   /* (the samples to keep) */
-        }
-        while (np < 64u && kd.cut[0] < kd.cut[1]) {
-            uint32_t hi, lo;
-            if ((r = kd_get(&hi, &lo)) != 0) {
-                if (np) break;
-                return r > 0 ? MOD3_ED_WAIT : KD_FAIL;
-            }
-            pg[np++] = hi; pg[np++] = lo;
-            kd.cut[0] += DRK_NS[hi >> 30];
-        }
-        if (np) {
-            if (tk.off + np * 4u > tk.room) { kd_drop_take(); return KD_ROOM; }
-            if (kt_h_write(tk.off, pg, np * 4u)) { kd_drop_take(); return KD_FAIL; }
-            tk.off += np * 4u;
-            kd.done = kd.base + kd.cut[0];
-            if (kd.cut[0] < kd.cut[1]) return MOD3_ED_MORE;
-        }
-        drk_pad_t H = kd.H;
-        tk.on = 0;
-        kd_unring();
-        kd_head_put(&H, kd.start, kd.end, kd_gain(kd.gain));
-        if (H.loop_at >= H.n) { H.loop_at = H.loop_slice = 0; H.dark = 0; for (uint32_t i = 0; i < 8u; i++) H.loop[i] = 0; }
-        if ((r = kt_h_write(0, &H, sizeof H)) == 0) r = kt_h_end(tk.slot, tk.off);
-        if (r) { if (r != -2) kt_h_abort(); return r == -5 ? KD_ROOM : KD_FAIL; }
-        kd.scanned = 0;
-        drk_pv.on = 0;
-        return MOD3_ED_DONE;
-    }
-    case KJ_PEEK: {                                     /* HEAR: the slice the trim starts in, the predictor there */
-        uint32_t hi, lo;
+    case KJ_PEEK: {                                     /* HEAR, SAVE: the slice the trim starts in, the predictor there */
+        uint32_t hi, lo, first = drk_first(&kd.H);
         if (kd.at == (uint32_t)kd.start) { kd_seek((uint32_t)kd.start); kd.at = (uint32_t)kd.start + 1u; }
         while (kd.idx <= (uint32_t)kd.start) {
             if ((r = kd_get(&hi, &lo)) != 0) {
@@ -580,40 +556,34 @@ static int32_t kd_piece(void)
             if (kd.idx + DRK_NS[hi >> 30] > (uint32_t)kd.start) { kd_unget(hi, lo); break; }
             kd_slice(hi, lo);
         }
-        drk_pv.on = 0;
-        __asm__ volatile("" ::: "memory");
-        for (uint32_t i = 0; i < 4u; i++) { drk_pv.st[i] = kd.h[i]; drk_pv.st[4u + i] = kd.w[i]; }
-        drk_pv.k = kd.k; drk_pv.idx = kd.idx;
-        drk_pv.end = (uint32_t)kd.end;
-        drk_pv.gain = (int32_t)kd_gain(kd.gain);
-        drk_pv.kit = (uint8_t)(DK_USER0 + kd.u);
-        drk_pv.pad = (uint8_t)kd.pad;
-        drk_pv.card = (uint8_t)kd.card;
-        drk_pv.nraw = 0;
-        drk_pv.more = 0;
-        if (!kd.card) {
-            __asm__ volatile("" ::: "memory");
-            drk_pv.on = 1;
-            return MOD3_ED_DONE;
+        drk_pad3_t H;
+        drk_padx_t *x = &H.x;
+        x->tstart = kd.k > first ? kd.idx : 0u;         /* (a slice's first sample: its predictor kept) */
+        x->tslice = kd.k > first ? kd.k - first : 0u;
+        int16_t th[4];
+        int32_t tw[4];
+        for (uint32_t i = 0; i < 4u; i++) {
+            th[i] = (int16_t)(x->tstart ? kd.h[i] : 0);
+            tw[i] = x->tstart ? kd.w[i] : i == 2u ? -(1 << 13) : i == 3u ? 1 << 14 : 0;
         }
-        kd.phase = KJ_RAW;
-        return MOD3_ED_MORE;
-    }
-    case KJ_RAW: {                                      /* .. a card's: its first slices into RAM, the rest a ring's */
-        uint32_t hi, lo;
-        while (drk_pv.nraw < KD_RAW) {
-            if ((r = kd_get(&hi, &lo)) != 0) {
-                if (r > 0) return MOD3_ED_WAIT;
-                break;
-            }
-            drk_pv.raw[2u * drk_pv.nraw] = hi;
-            drk_pv.raw[2u * drk_pv.nraw + 1u] = lo;
-            drk_pv.nraw++;
-        }
-        drk_pv.more = (uint8_t)(drk_pv.nraw == KD_RAW);
+        uint32_t ts = x->tstart, tsl = x->tslice;
+        kd_restart();                                   /* (the decoder stepped by slices here: from the start again) */
         kd_unring();
-        __asm__ volatile("" ::: "memory");
-        drk_pv.on = 1;
+        if (drk_ed.on && kp.dirty && (kp.u != kd.u || kp.pad != kd.pad)) (void)kp_commit();   /* (another pad's edits) */
+        if (kp_open(kd.u, kd.pad)) return KD_FAIL;
+        H = drk_ed.h;
+        x->tstart = ts; x->tslice = tsl;
+        for (uint32_t i = 0; i < 4u; i++) { x->th[i] = th[i]; x->tw[i] = tw[i]; }
+        x->tend = (uint32_t)kd.end > x->tstart ? (uint32_t)kd.end : H.b.n;
+        H.b.gain = (uint16_t)kd_gain(kd.gain);
+        if (x->lend > x->tend) x->lend = x->tend;       /* (a loop the trim cuts into: its end the trim's; one the
+                                                         * trim leaves out: off) */
+        if (x->lmode && (H.b.loop_at < x->tstart || H.b.loop_at >= x->lend)) x->lmode = DRK_LOOP_OFF;
+        if (drk_pad_head(&H.b)) return KD_FAIL;
+        if (memcmp(&H, &drk_ed.h, sizeof H)) { kp_put(&H); kp.dirty = 1; }
+        if (kd.op == MOD3_ED_SAVE) {                    /* (written: the header alone; nothing changed, nothing) */
+            if ((r = kp_commit()) < 0) return r == -5 ? KD_ROOM : KD_FAIL;
+        }
         return MOD3_ED_DONE;
     }
     }
@@ -638,6 +608,7 @@ static int32_t kd_step(mod_edit_v3 *e)
 static int32_t kd_begin(mod_edit_v3 *e, uint32_t op)
 {
     if (kd_bind(e) || kd_mem(e)) return KD_FAIL;
+    if (op >= MOD3_ED_REVERSE) kd_ed_release();         /* (a new record: the sheet copy of the old one's header gone) */
     kd.op = op;
     kd.start = e->start < 0 ? 0 : e->start;
     kd.end = e->end <= kd.start || (uint32_t)e->end > kd.H.n ? (int32_t)kd.H.n : e->end;
@@ -678,23 +649,23 @@ static int32_t kd_begin(mod_edit_v3 *e, uint32_t op)
     return kd_step(e);
 }
 
-/* SAMPLER's rec_edit (mod_abi3.h host 7) */
-static int32_t drum_rec_edit(mod_edit_v3 *e, uint32_t op)
+/* SAMPLER's rec_job (mod_abi3.h host 8) */
+static int32_t drum_rec_job(mod_edit_v3 *e, uint32_t op)
 {
     switch (op) {
     case MOD3_ED_INFO: {
         int32_t s, en;
         uint32_t g;
         if (kd_bind(e)) return KD_FAIL;
-        kd_head_get(&kd.H, &s, &en, &g);
+        kd_head_get(&s, &en, &g);
         e->n = kd.H.n;
         e->rate = kd.H.inc == 32768u ? 44100u : (uint32_t)(((uint64_t)kd.H.inc * 44100u) >> 15);
         e->start = s; e->end = en; e->gain = kd.scanned ? kd_db(g) : 0;
         e->card = (uint8_t)kd.card;
         return MOD3_ED_DONE;
     }
-    case MOD3_ED_DROP:
-        drk_pv.on = 0;
+    case MOD3_ED_DROP:                                  /* (the audition: the pad's sheet copy forgotten) */
+        if (drk_ed.on && kp.u == kd.u && kp.pad == kd.pad) kp_drop();
         kd_drop_take();
         kd.scanned = 0;
         kd.live = 0;
@@ -709,7 +680,6 @@ static int32_t drum_rec_edit(mod_edit_v3 *e, uint32_t op)
     case MOD3_ED_SCAN: case MOD3_ED_HEAR: case MOD3_ED_SAVE: case MOD3_ED_NORM: case MOD3_ED_REVERSE:
     case MOD3_ED_FADE: case MOD3_ED_CROP: case MOD3_ED_CHOP:
         if (kd.op != MOD3_ED_INFO) kd_drop_take();
-        if (op == MOD3_ED_HEAR) drk_pv.on = 0;
         return kd_begin(e, op);
     }
     return KD_FAIL;

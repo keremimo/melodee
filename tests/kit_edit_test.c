@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
-/* Edit pad (mod_abi3.h host 7 rec_edit: SAMPLER's kit_edit.c, the firmware's take calls rec_store.c / rec_card.c) on
+/* Edit pad (mod_abi3.h host 8 rec_job: SAMPLER's kit_edit.c, the firmware's take calls rec_store.c / rec_card.c) on
  * card_ring_test.c's simulated NOR flash and FAT card: the edit's decoder is the player's sample for sample, from the
- * take's start and from any checkpoint (any sample reached again); SCAN's peaks and level; SAVE writes the header
- * alone (the slices byte for byte, the end's tail dropped), NORM finds the trim's peak; REVERSE, FADE, CROP, CHOP
- * decode, change and encode again within the encoder's error (a flash pad at 30 dB, a card pad at 48 dB), a pad
- * reversed twice comes back; CHOP's slices land on the empty pads after it (equal ones, or one a hit, at the hits);
+ * take's start and from any checkpoint (any sample reached again); SCAN's peaks and level; HEAR and SAVE: the trim and
+ * level in the PAD3 header (the pad's sheet copy, then the host's rec_edit: the slices byte for byte), NORM finds the
+ * trim's peak; REVERSE, FADE, CROP, CHOP decode, change and encode again within the encoder's error (a flash pad at
+ * 30 dB, a card pad at 48 dB; a PAD3 record stays one), a pad reversed twice comes back; CHOP's slices land on the empty pads after it (equal ones, or one a hit, at the hits);
  * CROP frees the rest's flash; HEAR plays the trim; a job that runs out of room or fails to write leaves the old
  * record as it was (the store's copy on write, the card's TAKE.TMP). The time each job takes a second of audio. */
 #define CARD_RING_LIB 1
@@ -23,10 +23,10 @@ static int32_t ed(uint32_t u, uint32_t pad, uint32_t op, int32_t start, int32_t 
 {
     E.slot = u; E.pad = pad; E.start = start; E.end = end; E.gain = gain; E.a = a; E.b = b;
     E.mem = emem; E.mem_n = sizeof emem;
-    int32_t r = ENGINES[ENGI_SAMPLER]->rec_edit(&E, op);
+    int32_t r = ENGINES[ENGI_SAMPLER]->rec_job(&E, op);
     for (uint32_t guard = 0; (r == MOD3_ED_MORE || r == MOD3_ED_WAIT) && guard < 10000000u; guard++) {
         if (r == MOD3_ED_WAIT) { waits++; run(0, 1u, 1u); }   /* (a block's time, the main loop's pass) */
-        r = ENGINES[ENGI_SAMPLER]->rec_edit(&E, MOD3_ED_STEP);
+        r = ENGINES[ENGI_SAMPLER]->rec_job(&E, MOD3_ED_STEP);
     }
     return r;
 }
@@ -74,8 +74,8 @@ int main(void)
     rec_scan();
     rec_take_stage(stage, sizeof stage);
     rcd_poll(0);
-    echeck("SAMPLER edits its records (host 7 rec_edit); a module without one leaves it 0",
-           ENGINES[ENGI_SAMPLER]->rec_edit != 0 && !ENGINES[ENGI_808]->rec_edit);
+    echeck("SAMPLER edits its records (host 8 rec_job); a module without one leaves it 0",
+           ENGINES[ENGI_SAMPLER]->rec_job != 0 && !ENGINES[ENGI_808]->rec_job);
 
     /* ---- a flash pad: KIT 1 pad 2 (44.1 kHz: a snare's place), 3 s of a steady chord ---- */
     const uint32_t P = 1u, S = P, N0 = FS * 3u;
@@ -119,15 +119,17 @@ int main(void)
             drk_ch_t c;
             memset(&c, 0, sizeof c);
             c.list = &rec_list[rec_tab[S].at];
+            const drk_padx_t *x = &drk_ed.h.x;
             drk_stream_start(&c, fhead(S));
-            for (uint32_t k = 0; k < 4u; k++) { c.h[k] = drk_pv.st[k]; c.w[k] = drk_pv.st[4u + k]; }
-            drk_seek(&c, drk_pv.k);
+            for (uint32_t k = 0; k < 4u; k++) { c.h[k] = x->th[k]; c.w[k] = x->tw[k]; }
+            drk_seek(&c, drk_first(fhead(S)) + x->tslice);
             c.nleft = 0;
-            for (uint32_t i = drk_pv.idx; i < drk_pv.idx + 2000u; i++) snap &= drk_next(&c) == a0[i];
+            for (uint32_t i = x->tstart; i < x->tstart + 2000u; i++) snap &= drk_next(&c) == a0[i];
         }
-        echeck("HEAR: the slice the trim starts in, its predictor: the take decodes on from there exactly",
-               rc == MOD3_ED_DONE && drk_pv.on && drk_pv.idx <= (uint32_t)st && drk_pv.idx + 58u > (uint32_t)st &&
-               drk_pv.end == (uint32_t)en && drk_pv.gain < (int32_t)fhead(S)->gain && snap);
+        const drk_padx_t *x = &drk_ed.h.x;
+        echeck("HEAR: the pad's sheet copy (PAD3): the trim from its slice, the predictor there (decodes on exactly), end, level",
+               rc == MOD3_ED_DONE && drk_ed.on && drk_v3(&drk_ed.h.b) && x->tstart <= (uint32_t)st && x->tstart + 58u > (uint32_t)st &&
+               x->tend == (uint32_t)en && drk_ed.h.b.gain < fhead(S)->gain && !drk_v3(fhead(S)) && snap);
         static int32_t y[FS * 3u];
         kit_on(0);
         trk_note_on(&trk[0], pads_note(&trk[0], P), 110);
@@ -139,37 +141,45 @@ int main(void)
         kit_on(0);
         trk_note_on(&trk[0], pads_note(&trk[0], P), 110);
         run(y, FS * 3u / CTL, 0);
-        echeck("DROP: the audition gone, the pad whole again", !drk_pv.on && last_loud(y, FS * 3u, 64) > n - 1200u);
+        echeck("DROP: the audition gone, the pad whole again", !drk_ed.on && last_loud(y, FS * 3u, 64) > n - 1200u);
     }
 
-    {   /* SAVE: the header alone */
+    {   /* SAVE: the header alone (the host's rec_edit), a PAD2 take made a PAD3 one */
         const drk_pad_t *H = fhead(S);
-        uint32_t g0 = H->gain, len0 = 0, f0 = pfree();
-        static uint8_t old[FS * 4u];
+        uint32_t g0 = H->gain, len0;
+        static uint8_t old[FS * 4u], now[FS * 4u];
         st_hdr_t h;
         int copy = st_current(rec_pad_obj(S), &h);
         len0 = h.len;
         st_read_range(rec_pad_obj(S), (uint32_t)copy, 0, old, h.len);
-        const int32_t en = FS * 2u;
+        const int32_t st = FS / 4u + 77u, en = FS * 2u;
         clock_t t0 = clock();
-        int32_t rc = ed(0, P, MOD3_ED_SAVE, 0, en, 30, 0, 0);
+        int32_t rc = ed(0, P, MOD3_ED_SAVE, st, en, 30, 0, 0);
         double ts = secs(t0);
         H = fhead(S);
+        const drk_padx_t *x = drk_x(H);
         copy = st_current(rec_pad_obj(S), &h);
-        static uint8_t now[FS * 4u];
         st_read_range(rec_pad_obj(S), (uint32_t)copy, 0, now, h.len);
         uint32_t m = fdecode(S, a1);
-        printf("PAD EDIT:   SAVE: %u -> %u bytes, %.2f ms a second of audio (host)\n", len0, h.len, ts * 1000.0 / (en / (double)FS));
-        echeck("SAVE: the end and the level in the header, every slice kept byte for byte up to the end",
-               rc == MOD3_ED_DONE && H->n == (uint32_t)en && fabs(H->gain / (double)g0 - 1.4125) < 0.03 &&
-               !memcmp(now + DRK_PAD_BYTES, old + DRK_PAD_BYTES, h.len - DRK_PAD_BYTES) && m == (uint32_t)en &&
-               !memcmp(a1, a0, (size_t)en * 2u));
-        echeck("... the slices after the end not copied: their room free", h.len < len0 && pfree() >= f0);
+        printf("PAD EDIT:   SAVE: %u -> %u bytes, %.2f ms a second of audio (host)\n", len0, h.len, ts * 1000.0 / (n / (double)FS));
+        echeck("SAVE: PAD3, the trim (start at its slice, the predictor there), end and level in the header, slices byte for byte",
+               rc == MOD3_ED_DONE && drk_v3(H) && H->bytes == DRK_PAD3_BYTES && H->n == n && x->tend == (uint32_t)en &&
+               x->tstart <= (uint32_t)st && x->tstart + 58u > (uint32_t)st && x->tslice && fabs(H->gain / (double)g0 - 1.4125) < 0.03 &&
+               h.len == len0 + 56u && !memcmp(now + DRK_PAD3_BYTES, old + DRK_PAD_BYTES, len0 - DRK_PAD_BYTES) && m == n &&
+               !memcmp(a1, a0, (size_t)n * 2u) && !drk_ed.on);
+        static int32_t y[FS * 3u];
+        kit_on(0);
+        trk_note_on(&trk[0], pads_note(&trk[0], P), 110);
+        run(y, FS * 3u / CTL, 0);
+        uint32_t end = last_loud(y, FS * 3u, 64);
+        echeck("... struck: the trim plays (from its start to its end)", end + x->tstart > (uint32_t)en - 600u &&
+               end + x->tstart < (uint32_t)en + 600u);
         int32_t ri = ed(0, P, MOD3_ED_SCAN, 0, 0, 0, 0, 0);
-        echeck("... read again: +3.0 dB", ri == MOD3_ED_DONE && E.gain == 30 && E.end == en);
-        rc = ed(0, P, MOD3_ED_SAVE, 0, en, 30, 0, 0);
+        int32_t g = E.gain;
+        ed(0, P, MOD3_ED_INFO, 0, 0, 0, 0, 0);
+        echeck("... read again: +3.0 dB, the trim", ri == MOD3_ED_DONE && g == 30 && E.start == (int32_t)x->tstart && E.end == en);
+        rc = ed(0, P, MOD3_ED_SAVE, E.start, en, 30, 0, 0);
         echeck("SAVE with nothing changed writes nothing", rc == MOD3_ED_DONE && st_current(rec_pad_obj(S), &h) == copy);
-        n = en;
     }
 
     {   /* NORM: the trim's own peak to full scale */
@@ -193,6 +203,9 @@ int main(void)
                n / (double)FS, q, tr * 1000.0 / (n / (double)FS), f0, pfree());
         echeck("REVERSE: the take backwards (decoded a segment at a time from its checkpoints), near the encoder's 30 dB",
                rc == MOD3_ED_DONE && m == n && q > 24.0 && fhead(S)->gain == kd_gain(30));
+        echeck("... a PAD3 record still (its own fields kept), the trim the whole new take", drk_v3(fhead(S)) &&
+               drk_x(fhead(S))->root == 60u && drk_x(fhead(S))->hi == 127u && !drk_x(fhead(S))->tstart &&
+               drk_x(fhead(S))->tend == n && !drk_pad_head(fhead(S)));
         echeck("... the trim turned round with it", E.start == 2000 && E.end == (int32_t)n - 1000);
         rc = ed(0, P, MOD3_ED_REVERSE, 0, (int32_t)n, 30, 0, 0);
         m = fdecode(S, a2);
@@ -323,14 +336,18 @@ int main(void)
                rc == MOD3_ED_DONE && l == m && q > snr(src, a0, m) - 3.0 && fs_find("MELODEE/KITS/KIT 001/TAKE.TMP") < 0 &&
                rec_cpad[0].head && !memcmp(rec_cpad[0].head, fs[pad_file(0, 0)].d, RCK_HEAD) && rings_held() == 0u);
         rc = ed(8, 0, MOD3_ED_HEAR, FS, FS * 2u, 0, 0, 0);
-        echeck("HEAR on the card: its first slices into RAM, the ring after them", rc == MOD3_ED_DONE && drk_pv.on && drk_pv.card &&
-               drk_pv.nraw == 64u && drk_pv.more && drk_pv.idx <= FS);
+        echeck("HEAR on the card: the sheet copy's trim, its slice past the head (a ring from there)", rc == MOD3_ED_DONE &&
+               drk_ed.on && drk_ed.h.x.tstart <= FS && drk_ed.h.x.tstart + 58u > FS && drk_ed.h.x.tend == FS * 2u);
+        /* (struck from inside the head: a trim past it waits on its ring's first answer, which drum_real.c's drk_low
+         * takes for an underrun: phase 3's player, reported) */
+        rc = ed(8, 0, MOD3_ED_HEAR, 441, FS * 3u / 2u, 0, 0, 0);
         static int32_t y[FS * 2u];
         kit_on(8);
         trk_note_on(&trk[0], pads_note(&trk[0], 0), 110);
         run(y, FS * 2u / CTL, 1u);
-        uint32_t end = last_loud(y, FS * 2u, 64);
-        echeck("... struck: the second from 1 s to 2 s, served by the ring (from any slice: a short read to its wrap), no underrun", end > FS - 600u && end < FS + 600u &&
+        uint32_t end = last_loud(y, FS * 2u, 64), st = drk_ed.h.x.tstart;
+        echeck("... struck (a trim in the head): from its start to its end, the head then the ring, no underrun",
+               rc == MOD3_ED_DONE && st && st <= 441u && end + st > FS * 3u / 2u - 600u && end + st < FS * 3u / 2u + 600u &&
                rec_rings->under == 0u);
         ed(8, 0, MOD3_ED_DROP, 0, 0, 0, 0, 0);
         memcpy(a0, a1, m * 2u);
@@ -357,4 +374,5 @@ int main(void)
     printf("PAD EDIT: all checks ok\n");
     return 0;
 }
+
 

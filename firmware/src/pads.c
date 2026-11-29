@@ -91,12 +91,26 @@ static int pads_on(const track_t *t) { return pads_of(t) != 0; }
 static int pads_eng(uint32_t e) { SCH_INFO(); return e < NENGINES && sch_info[e].pads; }   /* engine e plays pads */
 static uint32_t pads_first(void) { SCH_INFO(); return pads_nc ? pads_c[0].eng : NENGINES; }   /* the first synth with pads
                                                                                    * (the manifest's order: the 808) */
-static uint32_t pads_flag(const track_t *t, uint32_t f) { const pads_c_t *c = pads_of(t); return c ? c->flags & f : 0u; }
 /* the map part t's own parameter picks */
 static uint32_t pads_map_c(const pads_c_t *c, const track_t *t)
 {
     int32_t v = c->sel < P_COUNT ? t->p[c->sel] : 0;
     return v >= 0 && v < (int32_t)c->nsel ? c->seltab[v] : 0u;
+}
+/* 1: part t's pads synth plays its keys as notes now: its map places every key (MOD3_PM_KEYMAP) and its keys() places
+ * none (SAMPLER's kit in Keys mode): then its notes bend, hold under the pedal and record as notes, not hits */
+static int pads_notes(const track_t *t, const pads_c_t *c)
+{
+    const engine_t *e = eng_of(t->eng_req);
+    return (c->map[pads_map_c(c, t)].flags & MOD3_PM_KEYMAP) && e->keys && !mod_idle(c->eng) && e->keys(t, 0) < 0;
+}
+static uint32_t pads_flag(const track_t *t, uint32_t f)
+{
+    const pads_c_t *c = pads_of(t);
+    if (!c) return 0u;
+    f &= c->flags;
+    return f & (MOD3_PD_NOBEND | MOD3_PD_NOSUS | MOD3_PD_HITS) && pads_notes(t, c) ?
+           f & ~(MOD3_PD_NOBEND | MOD3_PD_NOSUS | MOD3_PD_HITS) : f;
 }
 /* the lane note strikes on part t (a synth with pads; else 0) */
 static uint32_t pads_lane(const track_t *t, uint32_t note)
@@ -124,7 +138,7 @@ static uint32_t pads_mpc_note(const track_t *t, uint32_t k)
 static int pads_keymap(const track_t *t)
 {
     const pads_c_t *c = pads_of(t);
-    return c && (c->map[pads_map_c(c, t)].flags & MOD3_PM_KEYMAP);
+    return c && (c->map[pads_map_c(c, t)].flags & MOD3_PM_KEYMAP) && !pads_notes(t, c);
 }
 /* the data record part t plays (its selector at rec0 + slot), -1 none */
 static int32_t pads_rec(const track_t *t)

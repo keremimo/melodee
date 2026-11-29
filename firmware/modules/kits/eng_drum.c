@@ -115,10 +115,20 @@ static const char *const N_DRUM_KICK[] = {"PUNCH", "ROUND"};
 #include "drum_real.c"                         /* KIT 1..8: the user's recorded kits */
 #include "kit_store.c"                         /* .. their records' check (rec_check) */
 #include "kit_take.c"                          /* .. a take made a pad's as it comes (rec_stream) */
-#include "kit_edit.c"                          /* .. a pad edited on the device (rec_edit) */
+#include "kit_edit.c"                          /* .. a pad edited on the device (rec_job) */
 #else
 static uint32_t drk_bytes(void) { return 0; }
 #endif
+/* a user kit that plays Keys now (a pad of it a key zone, drum_real.c): its keys are notes on the part's voices */
+static int drum_keysmode(const track_t *t)
+{
+#if MELODEE_USER_KITS
+    return drum_isuser(t) && drk_kit_keys(t->p[P_E0]);
+#else
+    (void)t;
+    return 0;
+#endif
+}
 
 static drum_lane_t *drum_kit_of(const track_t *t)
 {
@@ -149,6 +159,7 @@ static drum_lane_t *drum_lane_of(track_t *t, const voice_t *v)
 /* Different GM pitches on a lane still share its one sounding voice. */
 static voice_t *drum_reuse(track_t *t, uint32_t note)
 {
+    if(drum_keysmode(t)) return 0;                       /* (Keys: the host's own choice, its stealing) */
     if(drum_isone(t)) return trk_voice(t, 0)->active ? trk_voice(t, 0) : 0;   /* (the kit's one voice) */
     if(drum_is909(t)) {
         drum909_part_t *k=drum909_of(t); uint32_t ins=drum909_ins(note), o=k?k->owner[ins]:0;
@@ -170,8 +181,10 @@ static void drum_note_on(track_t *t, voice_t *v)
         v->s[2]=DK_SID; v->s[5]=0; v->env_out=32767; dsk_hit(t,v->note,v->vel); return;
     }
 #if MELODEE_USER_KITS
-    if(drum_isuser(t)) {                                 /* the hit's own length: its channel's */
-        v->s[2]=t->p[P_E0]; v->s[5]=0; v->env_out=32767; drk_hit(t,v->note,v->vel); return;
+    if(drum_isuser(t)) {                                 /* the hit's own length: its channel's; Keys: the key's */
+        v->s[2]=t->p[P_E0]; v->s[5]=0; v->env_out=32767; v->s[1]=drum_keysmode(t);
+        if(v->s[1]) drk_key(t,v); else drk_hit(t,v->note,v->vel);
+        return;
     }
 #endif
     if(drum_islane(t)) {                                 /* the hit's own length: its lane's */
@@ -218,7 +231,7 @@ static int32_t drum_amp(track_t *t, voice_t *v, int32_t adsr)
 {
     if(v->s[2]>=DK_SID || drum_isone(t)) {               /* the chip, the lane kits: on while any of it sounds */
 #if MELODEE_USER_KITS
-        if(drum_isuser(t)) { if(v->s[2]==t->p[P_E0] && drk_tick(t)) { v->env=1<<24; return 32767*127/(v->vel?v->vel:1); } v->active=v->gate=v->stage=0; v->env=0; return 0; }
+        if(drum_isuser(t)) { if(v->s[2]==t->p[P_E0] && (v->s[1] ? drk_key_amp(t,v) : drk_tick(t))) { v->env=1<<24; return 32767*127/(v->vel?v->vel:1); } v->active=v->gate=v->stage=0; v->env=0; return 0; }
 #endif
         if(v->s[2]==t->p[P_E0] && (drum_issid(t) ? dsk_tick(t) : dlk_tick(t))) { v->env=1<<24; return 32767*127/(v->vel?v->vel:1); }
         v->active=v->gate=v->stage=0; v->env=0; return 0;
@@ -288,7 +301,9 @@ static void drum_render_into(track_t *t,voice_t *v,int32_t *out,uint32_t n,const
     }
 #if MELODEE_USER_KITS
     if (DRUM_KV(p) >= DK_USER0) {
-        if (v->s[2] == p[P_E0])
+        if (v->s[2] == p[P_E0] && v->s[1])
+            drk_key_render(t, v, out, n > CTL ? CTL : n, m, p);
+        else if (v->s[2] == p[P_E0])
             drk_render(t, out, n > CTL ? CTL : n, m, p);
         return;
     }
@@ -342,7 +357,7 @@ static uint32_t drum_state(const track_t *t) { return t || DRUM_ONLY ? drum_byte
 static int32_t drum_keys(const track_t *t, uint32_t k)
 {
     if (drum_isuser(t))
-        return (int32_t)drum_user_key(t, (int32_t)k);
+        return drum_keysmode(t) ? -1 : (int32_t)drum_user_key(t, (int32_t)k);
     return clamp(29 + 12 * input_octave(t) + (int32_t)k, 0, 127);
 }
 
@@ -389,7 +404,7 @@ static const param_desc_t *drum_desc(const track_t *t, uint32_t k)
         return k == 6u ? &DRUM_CR_HATS : 0;
     return !drum_issid(t) ? 0 : k == 6u ? &DRUM_SID_DIGI : k == 7u ? &DRUM_SID_RES : 0;
 }
-static uint32_t drum_cap(const track_t *t) { return drum_isone(t) ? 1u : DV_NLANE; }
+static uint32_t drum_cap(const track_t *t) { return drum_keysmode(t) ? DV_NLANE : drum_isone(t) ? 1u : DV_NLANE; }
 /* the part's working memory for its kit (the host's: a module's part_mem, a host build's resources) */
 #if !MOD_SIDE
 static void *mod_part_mem(uint32_t part, uint32_t bytes);   /* (eng_module.c) */
@@ -404,8 +419,8 @@ static drk_part_t *drk_part(uint32_t part) { return mod_part_mem(part, sizeof(dr
 
 /* a kit's engine: its name, its KIT values (the kit synths' one, SAMPLER's its eight records'), its presets */
 #if MELODEE_USER_KITS
-#define KIT_RECS .rec_check = drum_rec_check, .rec_stream = drum_rec_stream, .rec_pad = drum_rec_pad, \
-                 .rec_edit = drum_rec_edit,
+#define KIT_RECS .rec_check = drum_rec_check, .rec_stream = drum_rec_stream, .rec_pad = drum_rec_pad, .rec_par = drum_rec_par, \
+                 .rec_job = drum_rec_job,
 #else
 #define KIT_RECS
 #endif

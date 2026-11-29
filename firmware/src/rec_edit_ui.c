@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
 /* Edit pad (Record kit's sheet, rec_ui.c: "Edit pad..." on a Pad that has a take): the take edited by its synth
- * (engine_t.rec_edit, mod_abi3.h host 7: it reads, decodes and writes its own records; the firmware never looks
+ * (engine_t.rec_job, mod_abi3.h host 8: it reads, decodes and writes its own records; the firmware never looks
  * inside one). A sheet of its own under the take's level drawn as a strip (the synth's SCAN, read when the sheet
  * opens and after every change), the trim and the level marked on it:
  *   Start, End   KNOB 1 the trim (a step a 500th of the take, faster as it turns); OCT+ plays it
@@ -30,21 +30,25 @@ static struct {
     uint8_t on, job, ask, go, sheet, dirty, chop, fin, fout, hear, scanned;
     int32_t start, end, gain, s0, e0, g0;               /* the trim and the level now, as written */
     uint32_t n, rate, prog, t;
-    mod_edit_v3 e;
 } ped;
+/* the call's struct at the head of Record kit's take ring (kt.buf, the arena's: no RAM of its own), the jobs' RAM after
+ * it */
+#define PED_HEAD 176u
+_Static_assert(sizeof(mod_edit_v3) <= PED_HEAD, "Edit pad's call in the ring's head");
+#define PE (*(mod_edit_v3 *)(void *)kt.buf)
 static int ped_ok(void)                                 /* the synth edits its records and is in SRAM */
 {
     uint32_t e = eng_idx(trk[ks.trk].eng_req);
-    return !mod_idle(e) && ENGINES[e]->rec_edit;
+    return !mod_idle(e) && ENGINES[e]->rec_job;
 }
 static int32_t ped_call(uint32_t op)
 {
     uint32_t e = eng_idx(trk[ks.trk].eng_req);
-    if (mod_idle(e) || !ENGINES[e]->rec_edit) return -(int32_t)MOD3_TK_FLASH;
-    ped.e.slot = ks.slot; ped.e.pad = ks.pad;
-    ped.e.start = ped.start; ped.e.end = ped.end; ped.e.gain = ped.gain;
-    ped.e.mem = kt.buf; ped.e.mem_n = kt.cap * 2u;
-    return MOD_MAIN(e, ENGINES[e]->rec_edit(&ped.e, op));
+    if (mod_idle(e) || !ENGINES[e]->rec_job) return -(int32_t)MOD3_TK_FLASH;
+    PE.slot = ks.slot; PE.pad = ks.pad;
+    PE.start = ped.start; PE.end = ped.end; PE.gain = ped.gain;
+    PE.mem = (uint8_t *)(void *)kt.buf + PED_HEAD; PE.mem_n = kt.cap * 2u - PED_HEAD;
+    return MOD_MAIN(e, ENGINES[e]->rec_job(&PE, op));
 }
 static uint8_t ped_on(void) { return ped.on; }
 static void ped_release(void)                           /* Record kit's RAM given back: the synth lets go first */
@@ -106,20 +110,20 @@ static void ped_done(uint32_t op)
 {
     if (op == MOD3_ED_SCAN) {
         ped.scanned = 1;
-        ped.gain = ped.g0 = ped.e.gain;
+        ped.gain = ped.g0 = PE.gain;
         if (!ped.hear) ped.hear = 1, ped.t = fm1_ms - ED_HEAR_MS;   /* (the strikes play the trim from now on) */
     } else if (op == MOD3_ED_HEAR) {
         if (ped.hear == 2) ped_strike();
         ped.hear = 0;
     } else if (op == MOD3_ED_NORM) {
-        ped.gain = ped.e.gain;
+        ped.gain = PE.gain;
         ped.hear = 2;
         ped.t = fm1_ms - ED_HEAR_MS;
     } else if (op == MOD3_ED_SAVE) {
         ped.s0 = ped.start; ped.e0 = ped.end; ped.g0 = ped.gain;
     } else {                                            /* a new recording: read again */
         if (op == MOD3_ED_CHOP) {
-            uint32_t m = ped.e.made, k = 0;
+            uint32_t m = PE.made, k = 0;
             while (m) k += m & 1u, m >>= 1;
             char b[24];
             str_cpy(b, "CHOPPED ONTO ", 24);
@@ -127,10 +131,10 @@ static void ped_done(uint32_t op)
             str_cpy(b + str_len(b), k == 1u ? " PAD" : " PADS", 6);
             ui_message(b);
         }
-        if (op == MOD3_ED_CROP || op == MOD3_ED_REVERSE) { ped.start = ped.e.start; ped.end = ped.e.end; }
+        if (op == MOD3_ED_CROP || op == MOD3_ED_REVERSE) { ped.start = PE.start; ped.end = PE.end; }
         (void)ped_call(MOD3_ED_INFO);
-        ped.n = ped.e.n;
-        if (op == MOD3_ED_CROP) ped.s0 = ped.start, ped.e0 = ped.end;
+        ped.n = PE.n;
+        ped.s0 = PE.start; ped.e0 = PE.end;       /* (the new record plays all of itself: a trim left is saved) */
         ped.scanned = 0;
         ped_begin(MOD3_ED_SCAN);
     }
@@ -223,9 +227,10 @@ static void ped_open(void)
     if (!kt_taken()) { ui_message("NOTHING RECORDED"); kt_sheet(pop.sel); return; }
     if (!ped_ok()) { ui_message("NOT EDITABLE"); kt_sheet(pop.sel); return; }
     memset(&ped, 0, sizeof ped);
+    memset(&PE, 0, sizeof PE);
     if (ped_call(MOD3_ED_INFO) != MOD3_ED_DONE) { ui_message("NOT EDITABLE"); kt_sheet(pop.sel); return; }
-    ped.n = ped.e.n; ped.rate = ped.e.rate ? ped.e.rate : FS;
-    ped.start = ped.s0 = ped.e.start; ped.end = ped.e0 = ped.e.end;
+    ped.n = PE.n; ped.rate = PE.rate ? PE.rate : FS;
+    ped.start = ped.s0 = PE.start; ped.end = ped.e0 = PE.end;
     ped.fin = 2; ped.fout = 4;
     ped.on = 1;
     ped_sheet(0);
@@ -257,8 +262,8 @@ static void ped_poll(void)
         ped_sheet(ped.sheet);
         if (go == a) {
             uint32_t fin = ED_FADE_MS[ped.fin] * (ped.rate / 1000u), fout = ED_FADE_MS[ped.fout] * (ped.rate / 1000u);
-            ped.e.a = a == EDA_FIN ? (int32_t)fin : a == EDA_CHOP ? (ped.chop < 3u ? (int32_t)(2u << ped.chop) : 0) : 0;
-            ped.e.b = a == EDA_FOUT ? (int32_t)fout : 0;
+            PE.a = a == EDA_FIN ? (int32_t)fin : a == EDA_CHOP ? (ped.chop < 3u ? (int32_t)(2u << ped.chop) : 0) : 0;
+            PE.b = a == EDA_FOUT ? (int32_t)fout : 0;
             ped_begin(a == EDA_REV ? MOD3_ED_REVERSE : a == EDA_CHOP ? MOD3_ED_CHOP : a == EDA_CROP ? MOD3_ED_CROP : MOD3_ED_FADE);
         }
     }
@@ -273,7 +278,7 @@ static void ped_poll(void)
             if (r == MOD3_ED_WAIT) rcd_tick();
 #endif
         }
-        ped.prog = ped.e.prog;
+        ped.prog = PE.prog;
         if (r < 0) { ped.job = 0; ped_said(op, r); if (op != MOD3_ED_SCAN) ped_begin(MOD3_ED_SCAN); }
         else if (r == MOD3_ED_DONE) { ped.job = 0; ped_done(op); }
         ped_sub();
@@ -288,19 +293,19 @@ static void ped_poll(void)
 static uint32_t ped_sig(void)
 {
     uint32_t s = ped.prog * 7u + (uint32_t)ped.start * 3u + (uint32_t)ped.end + ped.scanned * 977u + ped.job * 131u;
-    for (uint32_t i = 0; i < MOD3_ED_PEAKS; i += 4u) s = s * 33u + ped.e.peaks[i];
+    for (uint32_t i = 0; kt.buf && i < MOD3_ED_PEAKS; i += 4u) s = s * 33u + PE.peaks[i];
     return s;
 }
 static void ped_wave_draw(int32_t y, int32_t h)
 {
     int32_t mid = h / 2, xs = ped.n ? (int32_t)((uint32_t)ped.start * (BOX_W - 4u) / ped.n) + 2 : 2,
             xe = ped.n ? (int32_t)((uint32_t)ped.end * (BOX_W - 4u) / ped.n) + 2 : BOX_W - 2;
-    if (h < 24) return;
+    if (h < 24 || !kt.buf) return;
     for (uint32_t band = 0; band < (uint32_t)h; band += CV_MAX / BOX_W) {
         cv_begin_band(BOX_W, (uint32_t)h, T_BG, band);
         cv_rrect(0, 0, BOX_W, h, 10, T_SURF, T_BG);
         for (uint32_t c = 0; ped.scanned && c < MOD3_ED_PEAKS; c++) {
-            int32_t x = 2 + (int32_t)c * 2, a = (int32_t)ped.e.peaks[c] * (mid - 6) / 255 + 1;
+            int32_t x = 2 + (int32_t)c * 2, a = (int32_t)PE.peaks[c] * (mid - 6) / 255 + 1;
             cv_rect(x, mid - a, 2, 2 * a, x >= xs && x < xe ? T_THEME : T_DIM);
         }
         if (ped.scanned) {

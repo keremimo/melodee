@@ -514,6 +514,46 @@ static int rec_box_put_end(void)
     return rc == -1 && !n ? 0 : rc;
 }
 
+/* ---- a pad record read and written again with a new head (mod_abi3.h host 8: Record kit's sound settings, edits), a
+ * card kit's in its file (rec_card.c) */
+#if MELODEE_CARD_RINGS
+static int rcd_read(uint32_t s, uint32_t off, void *dst, uint32_t n);
+static int rcd_edit(uint32_t s, const void *head, uint32_t hn, uint32_t skip);
+#endif
+static int rec_read(uint32_t s, uint32_t off, void *dst, uint32_t n)
+{
+    st_hdr_t h;
+    int copy;
+#if MELODEE_CARD_RINGS
+    if (REC_CARD_SLOT(s)) return rcd_read(s, off, dst, n);
+#endif
+    if (s >= ST_NSMP || (copy = st_current(rec_pad_obj(s), &h)) < 0 || off > h.len || n > h.len - off) return -1;
+    return st_read_range(rec_pad_obj(s), (uint32_t)copy, off, dst, n) ? -1 : 0;
+}
+/* hn bytes of head, then the old record's from skip on, as a new copy of the record (the old one read meanwhile: it
+ * stays the current copy until the new one is published) */
+static int rec_edit(uint32_t s, const void *head, uint32_t hn, uint32_t skip)
+{
+    st_hdr_t h;
+    st_stream_t w;
+    uint8_t b[256];
+    int copy, rc;
+#if MELODEE_CARD_RINGS
+    if (REC_CARD_SLOT(s)) return rcd_edit(s, head, hn, skip);
+#endif
+    if (rec_take_on || s >= ST_NSMP || (copy = st_current(rec_pad_obj(s), &h)) < 0 || skip > h.len || (hn & 7u))
+        return -1;
+    if ((rc = rec_put_begin(&w, s, hn + h.len - skip)) != 0 || (rc = rec_put_write(&w, head, hn)) != 0)
+        return rc == -1 ? -5 : rc;
+    for (uint32_t off = skip; off < h.len; off += sizeof b) {
+        uint32_t k = h.len - off < sizeof b ? h.len - off : (uint32_t)sizeof b;
+        if (st_read_range(rec_pad_obj(s), (uint32_t)copy, off, b, k) || (rc = rec_put_write(&w, b, k)) != 0)
+            return rc ? rc : -1;
+        if (!((off - skip) & 0x3FFFu)) ST_IDLE();
+    }
+    return rec_put_commit(&w, s);
+}
+
 /* the host's calls (mod_abi3.h host 4, 6, pads.h rec_hook): one record written at a time, a module's */
 static int rec_h_begin(uint32_t slot, uint32_t len) { return rec_put_begin(&rec_w, slot, len); }
 static int rec_h_write(const void *src, uint32_t n) { return rec_put_write(&rec_w, src, n); }
@@ -529,6 +569,8 @@ static void rec_hooks(void)
     rec_hook.take_write = rec_take_write;
     rec_hook.take_end = rec_take_end;
     rec_hook.take_abort = rec_take_abort;
+    rec_hook.read = rec_read;
+    rec_hook.edit = rec_edit;
 #if MELODEE_CARD_RINGS
     rec_hook.take_card = rec_take_tocard;
 #endif
