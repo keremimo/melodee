@@ -308,6 +308,21 @@ class NightlySite(unittest.TestCase):
                     mboot.checked_files(directory)
                 (directory / name).write_bytes(files[name])
 
+    def test_licence_index_keeps_the_texts_of_earlier_releases(self):
+        # an earlier publish left a text this tree no longer has (Melodee 1.0.0 to 1.1.0: the Schwung tape delay)
+        lic = self.site / "firmware/LICENSES"
+        current = sorted(f.name for f in (ROOT / "LICENSES").glob("*.txt"))
+        self.assertTrue(current)
+        (lic / "MIT-earlier-release.txt").write_text("MIT, an earlier release's notice\n")
+        for publish_again in (self.nightly, lambda: self.build_site(self.dual, "1.3.2", self.site)):
+            publish_again()
+            index = (lic / "index.html").read_text()
+            self.assertIn('<a href="MIT-earlier-release.txt">MIT-earlier-release.txt</a> (earlier releases)', index)
+            for name in current:
+                self.assertIn(f'<a href="{name}">{name}</a></li>', index)
+                self.assertEqual((lic / name).read_bytes(), (ROOT / "LICENSES" / name).read_bytes())
+            self.assertEqual((lic / "MIT-earlier-release.txt").read_text(), "MIT, an earlier release's notice\n")
+
     def test_inline_only_legacy_release_metadata_still_loads(self):
         manifest = self.site / "firmware/release.json"
         legacy = json.loads(manifest.read_text())
