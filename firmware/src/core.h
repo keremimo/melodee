@@ -434,6 +434,8 @@ typedef struct {                 /* an engine (engines.c ENGINES[]; the eng_*.c 
     int (*rec_check)(const uint8_t *secs, uint32_t nsec, uint32_t len);
     uint32_t (*rec_stream)(uint32_t slot, uint32_t pad, const int16_t *pcm, uint32_t n, uint32_t op);
     int (*rec_pad)(uint32_t slot, uint32_t pad);
+    /* host 8: a pad record's settings on Record kit's sheet (mod_abi3.h rec_par, MOD3_RP_*) */
+    int32_t (*rec_par)(uint32_t slot, uint32_t pad, uint32_t row, int32_t turn, char *label, char *value);
 } engine_t;
 #endif
 /* voice_start: what the voice it starts did just before (0 free, 1 released, 2 its key down: a steal or a move);

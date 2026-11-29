@@ -701,9 +701,11 @@ if sound && [ $TABLES = 1 ]; then
         "$OUT/drum_kits_test" build/drum_kits_demo
     t "USER KITS: pool record == one RAM block, sector edges, empty/rewritten/deleted silent, refused records, boot scan" \
         user_kit_test -O2 $FW
+    t "SAMPLER KEYS: pitch, zones, sustain loop == straight decode, ADSR, voice stealing, PAD2 -> PAD3 hits bit-identical" \
+        sampler_keys_test -O2 $FW
     t "RECORD KIT: USB take trigger/end, device encoder == tools/drum_codec.c, 22/44 kHz, cymbal loop, 11 pads fit, clear" \
         kit_take_test -O2 -DMELODEE_USB_AUDIO=1 $FW -- "$OUT/kit_take_test" build/kit_take_demo
-    t "CARD RECORDS: card kits (folders on the card, heads in RAM), rings bit-exact, underrun fades, reclaim, LRU slots, missing kit, KIT knob" \
+    t "CARD RECORDS: card kits (folders on the card, heads in RAM), rings bit-exact, underrun fades, reclaim, LRU slots, missing kit, KIT knob, Keys edit + 8 keys" \
         card_ring_test -O2 -DMELODEE_USB_AUDIO=1 $FW
     t "RECORD KIT SOURCE: track/Master tap == USB stems/mix, output unchanged, mute, armed/cued/now start, stop rules" \
         take_source_test -O2 $FW

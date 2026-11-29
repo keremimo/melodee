@@ -145,6 +145,7 @@ _Static_assert(MOD3_SAME_E(name) && MOD3_SAME_E(page_title) && MOD3_SAME_E(edit)
                MOD3_SAME_E(bend_range) && MOD3_SAME_E(patch_changed) && MOD3_SAME_E(pget) && MOD3_SAME_E(pput) &&
                MOD3_SAME_E(pformat) && MOD3_SAME_E(pactive) && MOD3_SAME_E(draw) && MOD3_SAME_E(sysex) &&
                MOD3_SAME_E(sysex_dump) && MOD3_SAME_E(rec_check) && MOD3_SAME_E(rec_stream) && MOD3_SAME_E(rec_pad) &&
+               MOD3_SAME_E(rec_par) &&
                sizeof(engine_t) == sizeof(mod_engine_v3),
                "engine_t is mod_engine_v3 (mod_abi3.h)");
 _Static_assert(P_COUNT == MOD3_P_COUNT && P_E0 == MOD3_P_E0 && NVOICE == MOD3_NVOICE && NPART == MOD3_NPART &&
@@ -257,6 +258,7 @@ static const mod_host_v3 MOD_HOST3 = {
     .rec_list = rec_list, .take_begin = mod_h6_take_begin, .take_write = mod_h6_take_write, .take_end = mod_h6_take_end,
     .take_abort = mod_h6_take_abort,
     .rings = rec_rings, .take_card = MELODEE_CARD_RINGS ? mod_h7_take_card : 0, .cpad = rec_cpad,
+    .rec_read = mod_h8_rec_read, .rec_edit = mod_h8_rec_edit,
 };
 
 /* a stored module's engine while it is not in SRAM: its lists' names come from its file (eng_name), its sounds keep

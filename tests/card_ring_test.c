@@ -314,7 +314,8 @@ int main(void)
     rcd_poll(0);                                 /* (the card's hooks, as the main loop sets them) */
     check("host 7: the card's rings and card kits' heads in the host table, SAMPLER takes them",
           MOD_HOST3.rings == rec_rings && MOD_HOST3.cpad == rec_cpad && MOD_HOST3.take_card == mod_h7_take_card &&
-          MOD3_HOST_SIZE(7u) == sizeof(mod_host_v3) && MOD3_HOST_SIZE(6u) == __builtin_offsetof(mod_host_v3, rings) &&
+          MOD3_HOST_SIZE(8u) == sizeof(mod_host_v3) && MOD3_HOST_SIZE(7u) == __builtin_offsetof(mod_host_v3, rec_read) &&
+          MOD3_HOST_SIZE(6u) == __builtin_offsetof(mod_host_v3, rings) &&
           MOD3_NCKIT == 4u && DK_KIT_MAX == DK_USER0 + 11u && !strcmp(N_DRUM_KIT[DK_USER0 + 8u], "CARD 1"));
 
     {   /* a new card kit: its folder, bound to slot 0 */
@@ -541,6 +542,46 @@ int main(void)
         x = pads_kit_turn(&trk[0], d, kitv(7), kitv(8));
         check("no card: KIT 8 is the last", x == kitv(7));
         card_in = 1;
+    }
+    {   /* Keys off a card pad: the sound sheet turns a new 6 s take (a steady chord) on KIT 001's pad 5 into a Keys pad (the host's
+         * rec_edit on the card: TAKE.TMP, renamed over it); then eight keys on that one pad, each voice its own ring */
+        static int32_t y[FS * 4u];
+        char v[MOD3_RP_TEXT];
+        int room;
+        kit_on(8);
+        rcd_poll(now_ms + MOD3_RING_IDLE_MS + 1u);   /* (the claims the sections before left: taken back) */
+        rcd_poll(now_ms + 2u * MOD3_RING_IDLE_MS + 2u);
+        uint32_t tk = take(8, 4, src, steady(src, FS * 6u, 0.8f), &room);
+        run(0, 1u, 1u);
+        int f0 = pad_file(0, 4);
+        uint32_t len0 = f0 >= 0 ? fs[f0].size : 0u;
+        drum_rec_par(DK_NUSER + 0u, 4, 0, 1, 0, v);
+        int rc = drum_rec_par(0, 0, MOD3_RP_COMMIT, 0, 0, 0), f = pad_file(0, 4);
+        const drk_pad_t *H = f >= 0 ? (const drk_pad_t *)(const void *)fs[f].d : 0;
+        check("the sheet's Keys written on the card: PAD01.MPD a PAD3 record 56 B longer, no TAKE.TMP, its head read again",
+              tk == MOD3_TK_KEPT && len0 > FS * 3u && !rc && !strcmp(v, "Keys") && H && drk_v3(H) && drk_x(H)->mode == DRK_MODE_KEYS && fs[f].size == len0 + 56u &&
+              fs_find("MELODEE/KITS/KIT 001/TAKE.TMP") < 0 && rec_cpad[4].head && !memcmp(rec_cpad[4].head, fs[f].d, RCK_HEAD));
+        for (uint32_t lo = 0; lo < 2u; lo++)                      /* keys 72..79 (+12..+19), then 65..72 (+5..+12) */
+            for (uint32_t gap = 1; gap <= 3; gap++) {
+                uint32_t every = gap == 1 ? 1u : gap == 2 ? FS / 200u / CTL : FS / 100u / CTL, base = lo ? 65u : 72u;
+                kit_on(8);
+                rec_rings->under = 0;
+                uint32_t kb0 = rcd.kb, held = 0;
+                for (uint32_t k = 0; k < 8u; k++) trk_note_on(&trk[0], base + k, 100);
+                held = rings_held();
+                run(y, FS * 4u / CTL, every);
+                uint32_t end = last_loud(y, FS * 4u, 1000);
+                printf("CARD RING:   8 keys %u..%u, served every %u blocks: %u rings, %u KB in %.2f s (%.0f kB/s), under %u, sound to %.2f s\n",
+                       base, base + 7u, every, held, (rcd.kb - kb0) / 1024u, end / (double)FS, (rcd.kb - kb0) / 1024.0 * FS / end,
+                       rec_rings->under, end / (double)FS);
+                if (gap < 3u || lo)
+                    check(lo ? "eight keys +5..+12 on one card pad, served every block / 5 / 10 ms: eight rings, no underrun, to its end" :
+                               "eight keys +12..+19 on one card pad, served every block / 5 ms: eight rings, no underrun, to its end",
+                          held == 8u && rec_rings->under == 0u && end > FS * 6u / (lo ? 2u : 3u) - FS / 10u);
+                for (uint32_t k = 0; k < 8u; k++) trk_note_off(&trk[0], base + k);
+                run(0, FS / 2u / CTL, every);
+            }
+        check("... all rings let go", rings_held() == 0u);
     }
     if (fails) { printf("CARD RING: %d FAILED\n", fails); return 1; }
     printf("CARD RING: all checks ok\n");
