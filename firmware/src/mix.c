@@ -144,6 +144,16 @@ static int ua_capture_active(void);
 static uint8_t track_capture_on, master_capture_on;   /* track_capture holds the stems, or the stereo mix at unity */
 static int32_t track_capture[CTL * NPART];
 #endif
+#if REC_TAKES
+/* Record kit's SOURCE (rec_ui.c): a take from a track's output (as the four-track USB capture takes it: after its level,
+ * solo and mute, before pan) or from the mix (as the stereo capture takes it, before MASTER), mono, into take_lane a block;
+ * the audio ISR hands the lane to the take's ring (usb_audio_stream.c kt_lane). take_src 0: none (no work), 1..NPART: that
+ * track, TAKE_MASTER: the mix. take_mute: tracks the mix leaves out while a take may come from it (bit k: those playing
+ * the kit recorded into: its own pads never feed the take, the pad written never sounds half written) */
+#define TAKE_MASTER (NPART + 1u)
+static volatile uint8_t take_src, take_mute;
+static int32_t take_lane[CTL];
+#endif
 
 typedef struct {
     int16_t level, pan;
@@ -164,6 +174,15 @@ static inline __attribute__((always_inline)) int32_t mix_level(int32_t b, int32_
     b = clamp(b, -884000, 884000);
     return clamp((int32_t)(((int64_t)b * lvl + (1 << (11 - MIX_FRAC))) >> (12 - MIX_FRAC)), -MIX_TRACK_MAX, MIX_TRACK_MAX);
 }
+#if REC_TAKES
+static __attribute__((noinline)) void take_track(const track_t *t, uint32_t n, int rendered, uint32_t st)
+{
+    int32_t lvl = LEVEL_Q12[t->p[P_LEVEL] & 127];
+    for (uint32_t i = 0; i < n; i++)
+        take_lane[i] = !rendered ? 0 : st ? (mix_level(spread_buf[i], lvl) + mix_level(part_buf[i] - spread_buf[i], lvl)) >> 1
+                                          : mix_level(part_buf[i], lvl);
+}
+#endif
 /* a track's meter stays Q15 (trk_peak_take); the loops below keep it on the bus scale while they run */
 #define PEAK_IN(t) ((t)->peak * MIX_ONE)
 #define PEAK_OUT(t, pk) ((t)->peak = (pk) >> MIX_FRAC)
@@ -287,6 +306,9 @@ static void mix_solo(track_t *t,int32_t *b,uint32_t n)
     uint32_t ti=(uint32_t)(t-trk);
     /* muted: the notes still sounding go too, not only the new ones (voice.c) */
     int32_t from=solo_gain[ti],to=!t->p[P_MUTE] && (!track_solo || ((track_solo>>ti)&1u))?32768:0;
+#if REC_TAKES
+    if((take_mute>>ti)&1u)to=0;                         /* (a take from the mix: this track left out) */
+#endif
     if(from==32768 && to==32768)return;
     for(uint32_t i=0;i<n;i++){
         from += clamp(to-from,-256,256); /* 128 samples, same ramp for GLO solo and MUTE */
@@ -400,6 +422,9 @@ static __attribute__((noinline)) void mix_part(track_t *t,uint32_t n)
         }
     }
     AP_END(AP_MIX,mix_start);
+#if REC_TAKES
+    if(take_src==(uint32_t)(t-trk)+1u)take_track(t,n,rendered,st);
+#endif
     if(mod.on)mod_end(t);
     if(extra){void (*volatile run)(uint32_t)=mix_extra_sends;run(n);}
 }
@@ -425,6 +450,9 @@ static __attribute__((noinline,section(".dsp_text"))) void master_samples(int32_
 #if MELODEE_USB_AUDIO
         if(master_capture_on){track_capture[2u*i]=l;track_capture[2u*i+1u]=r;}   /* (USB stereo capture: before MASTER, #103) */
 #endif
+#if REC_TAKES
+        if(take_src==TAKE_MASTER)take_lane[i]=(l>>1)+(r>>1);   /* (Record kit's Master: as the stereo capture, mono) */
+#endif
         if(master==4096){out[2u*i]=l;out[2u*i+1u]=r;continue;}   /* (full MASTER: nothing to cut) */
         out[2u*i]=(int32_t)(((int64_t)l*master+2048)>>12);out[2u*i+1u]=(int32_t)(((int64_t)r*master+2048)>>12);}
     fx_bus_mix=gain;
@@ -439,6 +467,9 @@ static __attribute__((noinline)) void mix_block(int32_t *out,uint32_t n)
     if(track_capture_on)memset(track_capture,0,n*NPART*sizeof *track_capture);
 #endif
     memset(mix_l,0,n*sizeof *mix_l);memset(mix_r,0,n*sizeof *mix_r);
+#if REC_TAKES
+    if(take_src)memset(take_lane,0,n*sizeof *take_lane);   /* (a track not rendered this block: silence) */
+#endif
     dither_block();                                     /* (before any engine renders: dsp.c) */
     AP_START(events_start);events_block(n);AP_END(AP_EVENTS,events_start);
     fx_bus_select();fx_send_on=(uint8_t)fx_bus_active();if(fx_send_on){memset(fx_send_l,0,n*sizeof *fx_send_l);memset(fx_send_r,0,n*sizeof *fx_send_r);

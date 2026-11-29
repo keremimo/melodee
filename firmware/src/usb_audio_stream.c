@@ -272,39 +272,73 @@ static struct {
     volatile uint32_t n, r;                           /* taken, the ISR's count; fed, the main loop's */
     uint32_t ri;                                      /* the next sample to feed's place */
     volatile uint8_t state, over;                     /* over: the synth fell a whole ring behind */
+    volatile uint8_t lane, cue;                       /* lane: the take comes from take_lane (Record kit's SOURCE a
+                                                       * track or the mix), not USB; cue: 1 it starts as the transport
+                                                       * does, 2 it did and ends as the transport stops */
 } kt;
 static void kt_reverse(int16_t *a, uint32_t i, uint32_t j)
 {
     while (i + 1u < j) { int16_t t = a[i]; a[i++] = a[--j]; a[j] = t; }
 }
+/* a sample into the take: armed, the pre-roll and the trigger; recording, the ring (and, quiet_ends, the silence that
+ * ends it). 0: the block's rest is not the take's */
+static inline __attribute__((always_inline)) int kt_put(int32_t s, int quiet_ends)
+{
+    int32_t a = s < 0 ? -s : s;
+    if (kt.state == KT_ARMED) {
+        kt.buf[kt.pw++ % KT_PRE] = (int16_t)s;
+        if (a < KT_ON) return 1;
+        uint32_t m = kt.pw < KT_PRE ? kt.pw : KT_PRE;
+        if (kt.pw > KT_PRE) {                         /* the pre-roll in order, the oldest first */
+            uint32_t k = kt.pw % KT_PRE;
+            kt_reverse(kt.buf, 0, k); kt_reverse(kt.buf, k, KT_PRE); kt_reverse(kt.buf, 0, KT_PRE);
+        }
+        kt.w = m; kt.r = kt.ri = 0; kt.over = 0;
+        kt.quiet = 0;
+        kt.n = m;
+        kt.state = KT_REC;
+    } else if (kt.state == KT_REC) {
+        if (kt.n - kt.r >= kt.cap) { kt.over = 1; kt.state = KT_DONE; return 0; }
+        kt.buf[kt.w] = (int16_t)s;
+        kt.w = kt.w + 1u == kt.cap ? 0u : kt.w + 1u;
+        kt.n++;
+        if (quiet_ends) {
+            kt.quiet = a < KT_QUIET ? kt.quiet + 1u : 0u;
+            if (kt.quiet >= KT_END) { kt.state = KT_DONE; return 0; }
+        }
+    } else
+        return 0;
+    return 1;
+}
 static void kt_hear(uint32_t pr, uint32_t n)
 {
     for (uint32_t i = 0; i < n; i++) {
         uint32_t pi = ((pr + i) & (UA_RING - 1u)) * 2u;
-        int32_t s = (ua.play[pi] + ua.play[pi + 1u]) >> 1, a = s < 0 ? -s : s;
-        if (kt.state == KT_ARMED) {
-            kt.buf[kt.pw++ % KT_PRE] = (int16_t)s;
-            if (a < KT_ON) continue;
-            uint32_t m = kt.pw < KT_PRE ? kt.pw : KT_PRE;
-            if (kt.pw > KT_PRE) {                     /* the pre-roll in order, the oldest first */
-                uint32_t k = kt.pw % KT_PRE;
-                kt_reverse(kt.buf, 0, k); kt_reverse(kt.buf, k, KT_PRE); kt_reverse(kt.buf, 0, KT_PRE);
-            }
-            kt.w = m; kt.r = kt.ri = 0; kt.over = 0;
-            kt.quiet = 0;
-            kt.n = m;
-            kt.state = KT_REC;
-        } else if (kt.state == KT_REC) {
-            if (kt.n - kt.r >= kt.cap) { kt.over = 1; kt.state = KT_DONE; return; }
-            kt.buf[kt.w] = (int16_t)s;
-            kt.w = kt.w + 1u == kt.cap ? 0u : kt.w + 1u;
-            kt.n++;
-            kt.quiet = a < KT_QUIET ? kt.quiet + 1u : 0u;
-            if (kt.quiet >= KT_END) { kt.state = KT_DONE; return; }
-        } else
-            return;
+        if (!kt_put((ua.play[pi] + ua.play[pi + 1u]) >> 1, 1)) return;
     }
 }
+#if REC_TAKES
+/* .. a take from a track or the mix (mix.c take_lane: its block, the bus's scale), the audio ISR's after the mix: armed
+ * it starts at the first sample above KT_ON (KT_PRE before it in front, as USB's), or, cued, with the block the
+ * transport starts in; it goes on until the main loop ends it (OCT+, the pad let go), the transport stops (cued) or
+ * the synth falls a whole ring behind: no silence ends it (a track rests between its notes) */
+static void kt_lane(const int32_t *x, uint32_t n)
+{
+    if (kt.state == KT_ARMED && kt.cue) {
+        if (!song.playing) return;
+        kt.w = 0; kt.r = kt.ri = 0; kt.over = 0; kt.quiet = 0; kt.n = 0;
+        kt.cue = 2;
+        kt.state = KT_REC;
+    } else if (kt.state == KT_REC && kt.cue == 2u && !song.playing) {
+        kt.state = KT_DONE;
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t s = x[i] >> MIX_FRAC;
+        if (!kt_put(s > 32767 ? 32767 : s < -32768 ? -32768 : s, 0)) return;
+    }
+}
+#endif
 #endif
 
 /* Stereo post-FX/limiter mix, or four mono stems, both before MASTER and on the bus (Q15 << 8, PCM24's scale): the
@@ -366,7 +400,9 @@ static void ua_audio(int32_t *out, const int32_t *tracks, uint32_t n, uint32_t v
     if (capture)
         ua.cw += n;
 #if MELODEE_RECORDS
-    if (playback && kt.state)
+    if (kt.lane)                             /* (a take from a track or the mix: kt_lane's) */
+        ;
+    else if (playback && kt.state)
         kt_hear(ua.pr, n);
     else if (kt.state == KT_REC && (kt.quiet += n) >= KT_END)   /* the stream stopped (a player closes it right after */
         kt.state = KT_DONE;                                       /* the sound): its silence ends the take as well */

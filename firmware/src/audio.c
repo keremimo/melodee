@@ -79,6 +79,10 @@ static void audio_block(int32_t *out, uint32_t n)       /* mix (mix.c, the bus),
                  (settings_usb_volume > 100u ? 100u : settings_usb_volume) * 4096u / 100u);   /* (USB VOLUME) */
     fm1_irq_on();
 #endif
+#if REC_TAKES
+    if (take_src && kt.lane && kt.state)                /* Record kit: a take from a track or the mix (mix.c) */
+        kt_lane(take_lane, n);
+#endif
     click_render(out, n);
     for (i = 0; i < n; i++) {
         if (i & 1u)

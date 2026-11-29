@@ -8,10 +8,12 @@
 #define MELODEE_RECORDS 1                        /* data records (rec_store.c): 8 pool slots a synth's own (recorded kits) */
 #endif
 /* Record kit (rec_ui.c): the device itself, with USB audio and flash; host builds of the UI never show it */
+#ifndef REC_TAKES                               /* (a host test of the take's tap sets it: tests/take_source_test.c) */
 #if defined(FM1_IRQ_TARGET) && MELODEE_RECORDS && MELODEE_USB_AUDIO && MELODEE_FLASH
 #define REC_TAKES 1
 #else
 #define REC_TAKES 0
+#endif
 #endif
 /* a note's own pitch and length as the sequencer starts it (seq.c, recording.c: a pads synth's recorded hit, semitones
  * and samples; 0 / 0 a plain note): host 4 note_pitch / note_len, read in note_on */
