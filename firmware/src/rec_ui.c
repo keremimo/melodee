@@ -232,15 +232,30 @@ static void kit_rec_open(void)
         kt_kit(c->rec0 + (int32_t)u);
     }
     void *p = 0, *q = 0;
-    uint32_t b = KT_RING, room;
+    uint32_t b = KT_RING, room = 0;
+    int card = 0;
+#if MELODEE_CARD_RINGS
+    card = u >= MOD3_NREC;                              /* a card kit's take: a small stage, the rest on the card */
+#endif
     UA_MEMORY_GUARD_OFF();
     (void)eng_state_prepare(TSEL);                      /* its part in the arena before the take's */
-    p = resource_allocate(RES_KIT_TAKE, b);
+#if MELODEE_CARD_RINGS
+    if (card) {                                         /* (not the cache's RAM: SPI1's DMA does not reach it) */
+        room = rcd_stage_n();
+        q = resource_allocate_impl(RES_KIT_STAGE, room, 0, 1u << RESOURCE_CACHE_BANK);
+    }
+#endif
+    if (card)                                           /* its ring: the cache's RAM first (only the CPU touches it) */
+        p = resource_allocate_impl(RES_KIT_TAKE, b, 0, ((1u << RESOURCE_BANKS) - 1u) & ~(1u << RESOURCE_CACHE_BANK));
+    if (!p) p = resource_allocate(RES_KIT_TAKE, b);
     if (!p) p = resource_allocate(RES_KIT_TAKE, b /= 2u);
-    room = resource_room(0) & ~3u;                      /* the stage: the widest room left, a little spare */
-    room = room > KT_SPARE ? room - KT_SPARE : 0u;
-    q = room >= 16384u ? resource_allocate(RES_KIT_STAGE, room) : 0;
+    if (!card) {
+        room = resource_room(0) & ~3u;                  /* the stage: the widest room left, a little spare */
+        room = room > KT_SPARE ? room - KT_SPARE : 0u;
+        q = room >= 16384u ? resource_allocate(RES_KIT_STAGE, room) : 0;
+    }
     if (!q) { kt.buf = 0; resource_release(RES_KIT_TAKE); }
+    if (!p) resource_release(RES_KIT_STAGE);
     UA_MEMORY_GUARD_ON();
     if (!p || !q) {
         if (ks.prev) kt_kit(ks.prev);
