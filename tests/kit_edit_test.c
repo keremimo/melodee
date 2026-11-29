@@ -18,6 +18,7 @@ static uint8_t emem[16384];                      /* (Record kit's take ring: the
 static int16_t a0[LONG + 64u], a1[LONG + 64u], a2[LONG + 64u];
 static mod_edit_v3 E;
 static uint32_t waits;
+static int32_t g_take;                           /* the take's level as SCAN read it (the encoder's overshoot: a few 0.1 dB) */
 /* a job (or a call) on kit u's pad, run to its end as the main loop would: MOD3_ED_DONE or the error */
 static int32_t ed(uint32_t u, uint32_t pad, uint32_t op, int32_t start, int32_t end, int32_t gain, int32_t a, int32_t b)
 {
@@ -98,8 +99,9 @@ int main(void)
         }
         printf("PAD EDIT:   SCAN of %.1f s: %u checkpoints %u slices apart, %.2f ms a second of audio (host)\n",
                n / (double)FS, kd.cps, kd.cpk, ts * 1000.0 / (n / (double)FS));
+        g_take = E.gain;
         echeck("SCAN: the take's level in 118 columns, its peak, the level it plays at (0 dB: the peak at full scale)",
-               rc == MOD3_ED_DONE && ok && kd.peak == pk && cpk == pk && abs(E.gain) <= 1 && kd.scanned);
+               rc == MOD3_ED_DONE && ok && kd.peak == pk && cpk == pk && abs(E.gain) <= 3 && kd.scanned);
         uint32_t exact = 1;
         for (uint32_t t = 0; t < 200u; t++) {    /* (samples anywhere, out of order: through the checkpoints) */
             uint32_t p = (uint32_t)(noise() & 0x7FFFFFFF) % (n - 600u), m = 1u + (uint32_t)(noise() & 0x7FFF) % 500u;
@@ -108,7 +110,7 @@ int main(void)
         echeck("any sample reached again from its checkpoint: the player's, bit for bit (200 reads out of order)", exact);
         int32_t rh = ed(0, P, MOD3_ED_INFO, 0, 0, 0, 0, 0);
         echeck("INFO: the take's length, rate, trim (all of it), level", rh == MOD3_ED_DONE && E.n == n && E.rate == 44100u &&
-               E.start == 0 && E.end == (int32_t)n && abs(E.gain) <= 1 && !E.card);
+               E.start == 0 && E.end == (int32_t)n && E.gain == g_take && !E.card);
     }
 
     {   /* HEAR: the pad struck plays from the trim's start, to its end, at its level */
@@ -164,7 +166,7 @@ int main(void)
         printf("PAD EDIT:   SAVE: %u -> %u bytes, %.2f ms a second of audio (host)\n", len0, h.len, ts * 1000.0 / (n / (double)FS));
         echeck("SAVE: PAD3, the trim (start at its slice, the predictor there), end and level in the header, slices byte for byte",
                rc == MOD3_ED_DONE && drk_v3(H) && H->bytes == DRK_PAD3_BYTES && H->n == n && x->tend == (uint32_t)en &&
-               x->tstart <= (uint32_t)st && x->tstart + 58u > (uint32_t)st && x->tslice && fabs(H->gain / (double)g0 - 1.4125) < 0.03 &&
+               x->tstart <= (uint32_t)st && x->tstart + 58u > (uint32_t)st && x->tslice && fabs(H->gain / (double)g0 - pow(10.0, (30 - g_take) / 200.0)) < 0.01 &&
                h.len == len0 + 56u && !memcmp(now + DRK_PAD3_BYTES, old + DRK_PAD_BYTES, len0 - DRK_PAD_BYTES) && m == n &&
                !memcmp(a1, a0, (size_t)n * 2u) && !drk_ed.on);
         static int32_t y[FS * 3u];
@@ -338,17 +340,23 @@ int main(void)
         rc = ed(8, 0, MOD3_ED_HEAR, FS, FS * 2u, 0, 0, 0);
         echeck("HEAR on the card: the sheet copy's trim, its slice past the head (a ring from there)", rc == MOD3_ED_DONE &&
                drk_ed.on && drk_ed.h.x.tstart <= FS && drk_ed.h.x.tstart + 58u > FS && drk_ed.h.x.tend == FS * 2u);
-        /* (struck from inside the head: a trim past it waits on its ring's first answer, which drum_real.c's drk_low
-         * takes for an underrun: phase 3's player, reported) */
-        rc = ed(8, 0, MOD3_ED_HEAR, 441, FS * 3u / 2u, 0, 0, 0);
         static int32_t y[FS * 2u];
-        kit_on(8);
-        trk_note_on(&trk[0], pads_note(&trk[0], 0), 110);
-        run(y, FS * 2u / CTL, 1u);
-        uint32_t end = last_loud(y, FS * 2u, 64), st = drk_ed.h.x.tstart;
-        echeck("... struck (a trim in the head): from its start to its end, the head then the ring, no underrun",
-               rc == MOD3_ED_DONE && st && st <= 441u && end + st > FS * 3u / 2u - 600u && end + st < FS * 3u / 2u + 600u &&
-               rec_rings->under == 0u);
+        for (uint32_t pass = 0; pass < 2u; pass++) {   /* past the head (1 s: waits silent for its ring), in it (10 ms) */
+            const int32_t st = pass ? 441 : (int32_t)FS, en = FS * 3u / 2u;
+            rc = ed(8, 0, MOD3_ED_HEAR, st, en, 0, 0, 0);
+            uint32_t u0 = rec_rings->under;
+            kit_on(8);
+            trk_note_on(&trk[0], pads_note(&trk[0], 0), 110);
+            run(y, FS * 2u / CTL, 1u);
+            uint32_t end = last_loud(y, FS * 2u, 64), first = 0, s0 = drk_ed.h.x.tstart, len = (uint32_t)en - s0;
+            while (first < FS * 2u && abs(y[first]) <= 64) first++;
+            printf("PAD EDIT:   card audition from %.3f s: sound %u .. %u (%u samples, the trim %u)\n", s0 / (double)FS,
+                   first, end, end - first, len);
+            echeck(pass ? "... struck (a trim in the head): from its start to its end, the head then the ring, no underrun"
+                        : "... struck (a trim 1 s in, past the head): a moment's silence, then the trim to its end, no underrun",
+                   rc == MOD3_ED_DONE && s0 && s0 <= (uint32_t)st && first < 400u && end - first + 600u > len &&
+                   end - first < len + 600u && rec_rings->under == u0);
+        }
         ed(8, 0, MOD3_ED_DROP, 0, 0, 0, 0, 0);
         memcpy(a0, a1, m * 2u);
         fs_fail_writes = 3;
@@ -374,5 +382,6 @@ int main(void)
     printf("PAD EDIT: all checks ok\n");
     return 0;
 }
+
 
 
