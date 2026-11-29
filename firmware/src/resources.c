@@ -117,11 +117,11 @@ static uint32_t resource_gap(uint32_t bank, uint32_t j, uint32_t id, uintptr_t *
 /* Two-ended placement, so code and data never fragment each other:
  *  - synth code: the tightest gap of the code banks (data 0, low 2, main 4),
  *    at its low end, so modules pack up from the bottom of main;
- *  - everything else: the cache bank first (code can never use it), then the
- *    retained and data words, then main from the top down, and the code-capable
- *    low bank last. A block goes to its bank's tightest gap, or in main to the
+ *  - everything else: the retained and data words, main from the top down, then
+ *    the cache bank (what asks for it first says so: rec_card.c, rec_ui.c), and
+ *    the code-capable low bank last. A block goes to its bank's tightest gap, or in main to the
  *    highest gap's top. */
-static const uint8_t resource_data_order[] = { RESOURCE_CACHE_BANK, 1, 0, 4, 2 };
+static const uint8_t resource_data_order[] = { 1, 0, 4, RESOURCE_CACHE_BANK, 2 };
 static __attribute__((noinline)) void *resource_allocate_impl(uint32_t id, uint32_t bytes, int preserve, uint32_t skip)
 {
     if (bytes > RESOURCE_CAPACITY) { resource_failures++; return 0; }
