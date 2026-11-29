@@ -58,6 +58,7 @@ static struct {
     uint32_t svc_at, gap_max, svc_n, svc_us;     /* the last service (us; 0 none claimed), the longest wait between
                                                   * two while a ring was claimed; services that served, their time */
     uint32_t opens, fails, reclaims, kb, short_ram;   /* since power-on, for the console */
+    uint32_t last_size, last_from, last_wr;     /* the last hit's file: its bytes, its first slice, slices given at its end */
     uint32_t open_max, read_max;                 /* the slowest open (a claim answered) and read, us */
     uint8_t take, hooked, claimed;
 } rcd __attribute__((section(".pool")));
@@ -336,7 +337,7 @@ static int rck_delete(uint32_t c)
 /* ---- playing: the rings ---- */
 static void rcd_close(uint32_t k)
 {
-    if (rcd.req[k]) (void)f_close(&rcd.f[k]);
+    if (rcd.req[k]) { rcd.last_wr = rec_rings->r[k].wr; (void)f_close(&rcd.f[k]); }
     rcd.req[k] = 0;
 }
 /* the card gone (taken out, unmounted, the computer's): every file let go, every ring unanswered (the hits fade); the
@@ -399,6 +400,7 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
         if (RCD_US() - t0 > rcd.open_max) rcd.open_max = RCD_US() - t0;
         if (fr == FR_OK) {
             uint32_t size = (uint32_t)f_size(&rcd.f[k]) / 8u;
+            rcd.last_size = (uint32_t)f_size(&rcd.f[k]); rcd.last_from = from;
             if (size > from && f_lseek(&rcd.f[k], (FSIZE_t)from * 8u) == FR_OK) {
                 end = size - from;
                 rcd.req[k] = q;
@@ -531,9 +533,9 @@ static uint32_t rcd_stats(uint32_t *v, int reset)
     v[5] = rcd.fails; v[6] = rcd.reclaims; v[7] = rcd.kb; v[8] = rcd.short_ram; v[9] = n;
     v[10] = rcd.open_max; v[11] = rcd.read_max;
     v[12] = SD_LSB_KHZ / (SD_BAUDS[sd.step] + 1u); v[13] = sd.dma; v[14] = sd.crc_errors; v[15] = sd.retries;
-    v[16] = sd.step;
+    v[16] = sd.step; v[17] = rcd.last_size; v[18] = rcd.last_from; v[19] = rcd.last_wr;
     if (reset) rcd.gap_max = rcd.open_max = rcd.read_max = 0;
-    return 17u;
+    return 20u;
 }
 /* ---- recording: a take into a card kit's pad (rec_store.c) ---- */
 static uint8_t *rcd_cw(void) { return rcd.stage + RCD_TH; }
