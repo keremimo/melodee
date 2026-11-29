@@ -70,7 +70,8 @@ static struct {
     uint8_t on, missing;                         /* bound; its folder not on the card (silent) */
     uint32_t used, bytes;                        /* when last picked (rckl.tick); the heads' RAM */
     FIL *tpl;                                    /* its pads' files as opened at load (MOD3_RPAD, before the heads in
-                                                  * the same RAM; obj.fs 0: none): a hit copies one, no folder walk */
+                                                  * the same RAM): a hit copies one, no folder walk */
+    uint32_t tpl_ok;                             /* .. the pads whose copy is there (a bit each) */
 } rck[MOD3_NCKIT] __attribute__((section(".pool")));
 static struct {
     char name[RCK_NAME];                         /* rck_listed's answer */
@@ -192,6 +193,7 @@ static void rck_drop(uint32_t c)
     UA_MEMORY_GUARD_ON();
     rck[c].bytes = 0;
     rck[c].tpl = 0;
+    rck[c].tpl_ok = 0;
 }
 /* slot c's heads read from its folder (none there: missing, silent). 0, -1 no RAM for them */
 static int rck_load(uint32_t c)
@@ -231,6 +233,7 @@ static int rck_load(uint32_t c)
             continue;
         }
         memcpy(&tpl[k], f, sizeof(FIL));          /* (as opened: a hit seeks its copy) */
+        rck[c].tpl_ok |= 1u << k;
         (void)f_close(f);
         fm1_wdt_feed();
         off += len[k];
@@ -394,7 +397,7 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
     if (r->buf && REC_CARD_SLOT(s) && rck[c].on && !rck[c].missing) {
         uint32_t t0 = RCD_US(), pad = s % MOD3_RPAD;
         FRESULT fr = FR_NO_FILE;
-        if (rck[c].tpl && rck[c].tpl[pad].obj.fs) {  /* (as rck_load opened it: no folder walk) */
+        if (rck[c].tpl && (rck[c].tpl_ok >> pad & 1u)) {  /* (as rck_load opened it: no folder walk) */
             memcpy(&rcd.f[k], &rck[c].tpl[pad], sizeof(FIL));
             fr = f_lseek(&rcd.f[k], 0) == FR_OK ? FR_OK : FR_NO_FILE;
         }
@@ -539,8 +542,12 @@ static uint32_t rcd_stats(uint32_t *v, int reset)
     v[0] = rcd.gap_max; v[1] = rcd.svc_n; v[2] = rcd.svc_us; v[3] = rec_rings->under; v[4] = rcd.opens;
     v[5] = rcd.fails; v[6] = rcd.reclaims; v[7] = rcd.kb; v[8] = rcd.short_ram; v[9] = n;
     v[10] = rcd.open_max; v[11] = rcd.read_max;
+#ifdef SD_LSB_KHZ
     v[12] = SD_LSB_KHZ / (SD_BAUDS[sd.step] + 1u); v[13] = sd.dma; v[14] = sd.crc_errors; v[15] = sd.retries;
-    v[16] = sd.step; v[17] = rcd.last_size; v[18] = rcd.last_from; v[19] = rcd.last_wr;
+    v[16] = sd.step;
+#else
+    v[12] = v[13] = v[14] = v[15] = v[16] = 0;                /* (a host build: no card driver) */
+#endif v[17] = rcd.last_size; v[18] = rcd.last_from; v[19] = rcd.last_wr;
     if (reset) rcd.gap_max = rcd.open_max = rcd.read_max = 0;
     return 20u;
 }
