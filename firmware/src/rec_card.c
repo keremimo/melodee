@@ -481,6 +481,16 @@ static void rcd_poll(uint32_t now)
     rcd_serve(RCD_BUDGET_MS * 1000u, now);
 }
 
+/* editor command 80 (tools/card_stats.py): the rings' counters into v (10 of them); reset: the longest wait, after */
+static uint32_t rcd_stats(uint32_t *v, int reset)
+{
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < MOD3_RING_N; k++) n += rec_rings->r[k].req != 0;
+    v[0] = rcd.gap_max; v[1] = rcd.svc_n; v[2] = rcd.svc_us; v[3] = rec_rings->under; v[4] = rcd.opens;
+    v[5] = rcd.fails; v[6] = rcd.reclaims; v[7] = rcd.kb; v[8] = rcd.short_ram; v[9] = n;
+    if (reset) rcd.gap_max = 0;
+    return 10u;
+}
 /* ---- recording: a take into a card kit's pad (rec_store.c) ---- */
 static uint8_t *rcd_cw(void) { return rcd.stage + RCD_TH; }
 /* its room (bytes), -1 no card / no folder, -5 no room */

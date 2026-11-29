@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+"""Read the card kits' ring counters (editor command 80) over MIDI: tools/card_stats.py [--port P] [--reset]."""
+import argparse
+import json
+import time
+import mido
+
+HEADER = [0x7D, 0x46, 0x4C, 80]
+FIELDS = ('gap_max_us', 'services', 'service_us', 'underruns', 'opens', 'read_fails', 'reclaims', 'kb_read',
+          'no_ram', 'rings_now')
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--port', default='Melodee')
+parser.add_argument('--reset', action='store_true', help='reset the longest wait after reading it')
+args = parser.parse_args()
+name_in = next(p for p in mido.get_input_names() if args.port in p)
+name_out = next(p for p in mido.get_output_names() if args.port in p)
+with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
+    time.sleep(.2)
+    o.send(mido.Message('sysex', data=HEADER + ([1] if args.reset else [])))
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        for m in i.iter_pending():
+            if m.type == 'sysex' and list(m.data[:4]) == HEADER:
+                d = m.data[4:]
+                n = d[1]
+                v = [sum(d[2 + k * 5 + j] << (7 * j) for j in range(5)) for k in range(n)]
+                print(json.dumps(dict(zip(FIELDS, v))))
+                raise SystemExit(0)
+        time.sleep(.005)
+raise SystemExit('no reply (a build with card kits answers editor command 80)')
