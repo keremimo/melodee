@@ -215,6 +215,53 @@ static int kit_rec_play(void)
     transport_req = 1;
     return 1;
 }
+/* the take's RAM, borrowed from the arena while the sheet is open: its ring (kt.buf, kt.cap: the cache's RAM first,
+ * only the CPU touches it) and its stage (a card kit's: rcd_stage_n bytes of SRAM, SPI1's DMA does not reach the
+ * cache's; else the widest room left, at least 16 KB: both orders tried). 0: none (nothing kept) */
+#define KT_CACHE_ONLY (((1u << RESOURCE_BANKS) - 1u) & ~(1u << RESOURCE_CACHE_BANK))
+static uint32_t kt_room(void)
+{
+    uint32_t r = resource_room(0) & ~3u;
+    return r > KT_SPARE ? r - KT_SPARE : 0u;
+}
+static void *kt_ring(uint32_t *b)
+{
+    void *p;
+    *b = KT_RING;
+    if ((p = resource_allocate_impl(RES_KIT_TAKE, *b, 0, KT_CACHE_ONLY)) != 0) return p;
+    if ((p = resource_allocate(RES_KIT_TAKE, *b)) != 0) return p;
+    return resource_allocate(RES_KIT_TAKE, *b /= 2u);
+}
+static int kt_mem(int card)
+{
+    void *p = 0, *q = 0;
+    uint32_t b = KT_RING, room = 0;
+    UA_MEMORY_GUARD_OFF();
+#if MELODEE_CARD_RINGS
+    if (card) {
+        room = rcd_stage_n();
+        if ((q = resource_allocate_impl(RES_KIT_STAGE, room, 0, 1u << RESOURCE_CACHE_BANK)) != 0) p = kt_ring(&b);
+    } else
+#endif
+    {
+        (void)card;
+        if ((p = kt_ring(&b)) != 0 && (room = kt_room()) >= 16384u)
+            q = resource_allocate(RES_KIT_STAGE, room);
+        if (!q) {                                       /* (the ring took the widest room: the stage first) */
+            resource_release(RES_KIT_TAKE);
+            p = 0;
+            if ((room = kt_room()) >= 16384u + KT_RING / 2u && (q = resource_allocate(RES_KIT_STAGE, room - KT_RING / 2u)) != 0)
+                room -= KT_RING / 2u, p = kt_ring(&b);
+        }
+    }
+    if (!p || !q) { resource_release(RES_KIT_TAKE); resource_release(RES_KIT_STAGE); p = q = 0; }
+    UA_MEMORY_GUARD_ON();
+    if (!p) return 0;
+    rec_take_stage(q, room);
+    kt.buf = p;
+    kt.cap = b / 2u;
+    return 1;
+}
 static void kit_rec_open(void)
 {
     const pads_c_t *c = pads_of(TSEL);
@@ -238,44 +285,32 @@ static void kit_rec_open(void)
         ks.prev = (int16_t)kit;
         kt_kit(c->rec0 + (int32_t)u);
     }
-    void *p = 0, *q = 0;
-    uint32_t b = KT_RING, room = 0;
-    int card = 0;
+    int card = 0, ok;
 #if MELODEE_CARD_RINGS
     card = u >= MOD3_NREC;                              /* a card kit's take: a small stage, the rest on the card */
 #endif
-    UA_MEMORY_GUARD_OFF();
     (void)eng_state_prepare(TSEL);                      /* its part in the arena before the take's */
+    ok = kt_mem(card);
 #if MELODEE_CARD_RINGS
-    if (card) {                                         /* (not the cache's RAM: SPI1's DMA does not reach it) */
-        room = rcd_stage_n();
-        q = resource_allocate_impl(RES_KIT_STAGE, room, 0, 1u << RESOURCE_CACHE_BANK);
+    if (!ok && !card && card_ready() && (made = rck_new()) >= 0) {   /* no room for a take into RAM: the card's */
+        ks.prev = (int16_t)kit;
+        ks.made = (uint8_t)(made + 1);
+        u = MOD3_NREC + (uint32_t)made;
+        kt_kit(c->rec0 + (int32_t)u);
+        (void)eng_state_prepare(TSEL);
+        card = 1;
+        if ((ok = kt_mem(1)) != 0) ui_say("TAKES GO TO CARD", rck_name((uint32_t)made));
     }
 #endif
-    if (card)                                           /* its ring: the cache's RAM first (only the CPU touches it) */
-        p = resource_allocate_impl(RES_KIT_TAKE, b, 0, ((1u << RESOURCE_BANKS) - 1u) & ~(1u << RESOURCE_CACHE_BANK));
-    if (!p) p = resource_allocate(RES_KIT_TAKE, b);
-    if (!p) p = resource_allocate(RES_KIT_TAKE, b /= 2u);
-    if (!card) {
-        room = resource_room(0) & ~3u;                  /* the stage: the widest room left, a little spare */
-        room = room > KT_SPARE ? room - KT_SPARE : 0u;
-        q = room >= 16384u ? resource_allocate(RES_KIT_STAGE, room) : 0;
-    }
-    if (!q) { kt.buf = 0; resource_release(RES_KIT_TAKE); }
-    if (!p) resource_release(RES_KIT_STAGE);
-    UA_MEMORY_GUARD_ON();
-    if (!p || !q) {
-        if (ks.prev) kt_kit(ks.prev);
+    if (!ok) {
+        if (ks.prev || ks.made) kt_kit(ks.prev);
 #if MELODEE_CARD_RINGS
         kt_unmake();
 #endif
         ui_message("NO MEMORY");
         return;
     }
-    rec_take_stage(q, room);
     kt.state = KT_OFF;
-    kt.buf = p;
-    kt.cap = b / 2u;
     ks.slot = (uint8_t)u; ks.pad = 0; ks.msg = MOD3_TK_NONE; ks.saving = 0; ks.hrec = 0;
     kh.news = kh.down = kh.rels = 0; ks.held = 1;
     ks.on = 1;
