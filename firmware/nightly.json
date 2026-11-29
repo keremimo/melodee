@@ -1,13 +1,42 @@
 {
-  "version": "next-5513ed4",
+  "version": "next-de21c59",
   "product": "FM-1_900",
   "branch": "nightly",
-  "commit": "5513ed4438a365c2b53a6124e0e33c5f454ecf3d",
-  "builtAt": "2026-11-24T00:46:43Z",
+  "commit": "de21c591a90f67335b3e5695b661d9f73d5734a0",
+  "builtAt": "2026-11-29T09:49:42Z",
   "pkg": {
     "dual": "../../firmware/melodee-nightly.fwsc"
   },
   "sha256": {
-    "dual": "de9e9260967d38df66d3d0cdbc603ee69eab77a9dce19f44e6f9a945175c3431"
+    "dual": "972c0331b9ca8a88bc8f92688621628468d381cd070b19e9d0f2207c7c62972e"
+  },
+  "models": {
+    "SMK-37 Pro": {
+      "product": "SMK-37 Pro_900",
+      "pkg": {
+        "dual": "../../firmware/melodee-smk37-nightly.fwsc"
+      },
+      "sha256": {
+        "dual": "e5df159952ced6d79690169f08479801050d4af78e1216e7ddaf5dd4761c5aaf"
+      }
+    },
+    "SMK-37 Elite": {
+      "product": "SMK-37 Elite_900",
+      "pkg": {
+        "dual": "../../firmware/melodee-smk37-elite-nightly.fwsc"
+      },
+      "sha256": {
+        "dual": "9a82bab362a24d5c02bc818dad70c08ad03b4ea26f3d38414b0c682a045f8edf"
+      }
+    },
+    "MKE-P37": {
+      "product": "MKE-P37_900",
+      "pkg": {
+        "dual": "../../firmware/melodee-smk37-mke-nightly.fwsc"
+      },
+      "sha256": {
+        "dual": "2c8b4b2dbc30259b43e8d76efbfdcc76b09c17cc6032ef3a188d309e3e47c9db"
+      }
+    }
   }
 }
