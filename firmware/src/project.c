@@ -1017,6 +1017,15 @@ _Static_assert(sizeof set_rec == sizeof(persist_t) + sizeof(tmpl_t), "the templa
 static uint8_t tmpl_dirty;                        /* saved in RAM, not yet in flash (settings_poll) */
 static uint8_t persist_old, tmpl_old;
 static int template_old(void) { return persist_old || tmpl_old; }
+static uint8_t tmpl_why;                         /* (the first check a stored template failed: OLD FORMAT n) */
+static const char *tmpl_old_label(void)              /* "OLD FORMAT 12": why (tmpl_why), P: the settings' */
+{
+    static char b[16];
+    str_cpy(b, "OLD FORMAT ", sizeof b);
+    if (persist_old) str_cpy(b + 11, "P", 2);
+    else fmt_int(b + 11, tmpl_why);
+    return b;
+}
 static void settings_old_accept(void) { persist_old = tmpl_old = 0; }
 
 static int template_used(void) { return tmpl.magic == TMPL_MAGIC && tmpl.size == sizeof tmpl; }
@@ -1034,21 +1043,32 @@ static int tmpl_blob_valid(const uint8_t *b, uint32_t len)
 {
     const tmpl_t *x = (const tmpl_t *)(const void *)b;
     int8_t oct[PROJ_TRK];
-    if (!tmpl_blob_schema(b, len) || x->sel >= NTRK || x->nid > PROJ_TRK ||
-        !mpc_octaves_unpack(oct, (uint16_t)x->g[TMPL_MPC_OCT_G]))
-        return 0;
-    for (uint32_t k = 0; k < PROJ_TRK; k++)
-        if (x->t[k].engine >= NENGINES || !patch_stored_ok(MOD_SCH_STORE_TONE, x->cz[k]) ||
-            !patch_stored_ok(MOD_SCH_STORE_PROGRAM, x->p5[k]) || !patch_stored_ok(MOD_SCH_STORE_KIT, x->drum[k]))
-            return 0;
+    tmpl_why = 1;
+    if (!tmpl_blob_schema(b, len)) return 0;
+    tmpl_why = 2;
+    if (x->sel >= NTRK || x->nid > PROJ_TRK) return 0;
+    tmpl_why = 3;
+    if (!mpc_octaves_unpack(oct, (uint16_t)x->g[TMPL_MPC_OCT_G])) return 0;
+    for (uint32_t k = 0; k < PROJ_TRK; k++) {
+        tmpl_why = (uint8_t)(10u + k * 10u);
+        if (x->t[k].engine >= NENGINES) return 0;
+        tmpl_why++;
+        if (!patch_stored_ok(MOD_SCH_STORE_TONE, x->cz[k])) return 0;
+        tmpl_why++;
+        if (!patch_stored_ok(MOD_SCH_STORE_PROGRAM, x->p5[k])) return 0;
+        tmpl_why++;
+        if (!patch_stored_ok(MOD_SCH_STORE_KIT, x->drum[k])) return 0;
+    }
     for (uint32_t i = 0; i < 13u; i++)
-        if (x->master[i] > GP[G_MFXTYPE + i].max)
-            return 0;
-    if (x->master[13] > 1u)
-        return 0;
+        if (x->master[i] > GP[G_MFXTYPE + i].max) { tmpl_why = (uint8_t)(100u + i); return 0; }
+    tmpl_why = 4;
+    if (x->master[13] > 1u) return 0;
     for (uint32_t i = 0; i < FX_SLOTS; i++)
-        if (x->master[14u + i] < 64u - FX_TONE_MAX || x->master[14u + i] > 64u + FX_TONE_MAX || x->master[17u + i])
+        if (x->master[14u + i] < 64u - FX_TONE_MAX || x->master[14u + i] > 64u + FX_TONE_MAX || x->master[17u + i]) {
+            tmpl_why = (uint8_t)(120u + i);
             return 0;
+        }
+    tmpl_why = 0;
     return 1;
 }
 static int tmpl_take(const uint8_t *b, uint32_t len)

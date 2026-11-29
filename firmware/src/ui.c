@@ -12,6 +12,7 @@ static void project_load(uint32_t slot);
 static int project_used(uint32_t slot);
 static int project_old(uint32_t slot);
 static int template_old(void);
+static const char *tmpl_old_label(void);
 static void settings_old_accept(void);
 static int template_used(void);                 /* SLOT TMPL (PROJ_TMPL): project.c */
 static void template_save(void);

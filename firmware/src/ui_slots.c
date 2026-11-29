@@ -191,7 +191,7 @@ static int slot_row(uint32_t k, uint32_t r, char *tag, char *nm)
         if (r + 1u == (uint32_t)PROJ_TMPL) { tag[0] = 'T'; tag[1] = 0; }
         else { tag[0] = (char)('0' + (r + 1u) / 10u); tag[1] = (char)('0' + (r + 1u) % 10u); tag[2] = 0; }
         used = r + 1u == (uint32_t)PROJ_TMPL ? template_used() || template_old() : graph_project_used(r);
-        str_cpy(nm, r + 1u == (uint32_t)PROJ_TMPL ? (template_old() ? "OLD FORMAT" : "Template") : used && graph_project_name(r)[0] ? graph_project_name(r)
+        str_cpy(nm, r + 1u == (uint32_t)PROJ_TMPL ? (template_old() ? tmpl_old_label() : "Template") : used && graph_project_name(r)[0] ? graph_project_name(r)
                     : used ? "Saved" : "--", 16);
         return used;
     }
