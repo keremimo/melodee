@@ -9,7 +9,7 @@ import mido
 
 HEADER = [0x7D, 0x46, 0x4C, 95]
 FIELDS = ('gap_max_us', 'services', 'service_us', 'underruns', 'opens', 'read_fails', 'reclaims', 'kb_read',
-          'no_ram', 'rings_now')
+          'no_ram', 'rings_now', 'open_max_us', 'read_max_us')
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--port', default='Melodee')

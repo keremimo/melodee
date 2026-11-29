@@ -57,6 +57,7 @@ static struct {
     uint32_t svc_at, gap_max, svc_n, svc_us;     /* the last service (us; 0 none claimed), the longest wait between
                                                   * two while a ring was claimed; services that served, their time */
     uint32_t opens, fails, reclaims, kb, short_ram;   /* since power-on, for the console */
+    uint32_t open_max, read_max;                 /* the slowest open (a claim answered) and read, us */
     uint8_t take, hooked, claimed;
 } rcd __attribute__((section(".pool")));
 
@@ -65,6 +66,8 @@ static struct {
     char name[RCK_NAME];                         /* the kit (""): its folder's name */
     uint8_t on, missing;                         /* bound; its folder not on the card (silent) */
     uint32_t used, bytes;                        /* when last picked (rckl.tick); the heads' RAM */
+    FIL *tpl;                                    /* its pads' files as opened at load (MOD3_RPAD, before the heads in
+                                                  * the same RAM; obj.fs 0: none): a hit copies one, no folder walk */
 } rck[MOD3_NCKIT] __attribute__((section(".pool")));
 static struct {
     char name[RCK_NAME];                         /* rck_listed's answer */
@@ -171,6 +174,7 @@ static void rck_drop(uint32_t c)
     resource_release(RES_CARD_KIT0 + c);
     UA_MEMORY_GUARD_ON();
     rck[c].bytes = 0;
+    rck[c].tpl = 0;
 }
 /* slot c's heads read from its folder (none there: missing, silent). 0, -1 no RAM for them */
 static int rck_load(uint32_t c)
@@ -195,9 +199,12 @@ static int rck_load(uint32_t c)
     rck[c].missing = 0;
     if (!total) return 0;
     UA_MEMORY_GUARD_OFF();                       /* (not the cache's RAM: SPI1's DMA does not reach it) */
-    mem = resource_allocate_impl(RES_CARD_KIT0 + c, total, 0, 1u << RESOURCE_CACHE_BANK);
+    mem = resource_allocate_impl(RES_CARD_KIT0 + c, total + MOD3_RPAD * sizeof(FIL), 0, 1u << RESOURCE_CACHE_BANK);
     UA_MEMORY_GUARD_ON();
     if (!mem) { rcd.short_ram++; return -1; }
+    FIL *tpl = (FIL *)(void *)mem;
+    memset(tpl, 0, MOD3_RPAD * sizeof(FIL));
+    mem += MOD3_RPAD * sizeof(FIL);
     for (uint32_t k = 0; k < MOD3_RPAD; k++) {
         UINT got = 0;
         if (!len[k]) continue;
@@ -208,11 +215,13 @@ static int rck_load(uint32_t c)
             len[k] = 0;
             continue;
         }
+        memcpy(&tpl[k], f, sizeof(FIL));          /* (as opened: a hit seeks its copy) */
         (void)f_close(f);
         fm1_wdt_feed();
         off += len[k];
     }
     rck[c].bytes = total;
+    rck[c].tpl = tpl;
     rec_gen++;
     __asm__ volatile("" ::: "memory");
     for (uint32_t k = 0, at = 0; k < MOD3_RPAD; at += len[k], k++) {
@@ -368,8 +377,18 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
     r->mask = RCD_SLICES - 1u;
     r->buf = rcd_buf(k);
     if (r->buf && REC_CARD_SLOT(s) && rck[c].on && !rck[c].missing) {
-        rck_path(p, rck[c].name, (int32_t)(s % MOD3_RPAD));
-        if (f_open(&rcd.f[k], p, FA_READ) == FR_OK) {
+        uint32_t t0 = RCD_US(), pad = s % MOD3_RPAD;
+        FRESULT fr = FR_NO_FILE;
+        if (rck[c].tpl && rck[c].tpl[pad].obj.fs) {  /* (as rck_load opened it: no folder walk) */
+            memcpy(&rcd.f[k], &rck[c].tpl[pad], sizeof(FIL));
+            fr = f_lseek(&rcd.f[k], 0) == FR_OK ? FR_OK : FR_NO_FILE;
+        }
+        if (fr != FR_OK) {
+            rck_path(p, rck[c].name, (int32_t)pad);
+            fr = f_open(&rcd.f[k], p, FA_READ);
+        }
+        if (RCD_US() - t0 > rcd.open_max) rcd.open_max = RCD_US() - t0;
+        if (fr == FR_OK) {
             uint32_t size = (uint32_t)f_size(&rcd.f[k]) / 8u;
             if (size > from && f_lseek(&rcd.f[k], (FSIZE_t)from * 8u) == FR_OK) {
                 end = size - from;
@@ -416,7 +435,10 @@ static int rcd_ring(uint32_t k, uint32_t now)
     if (!n || (n < 32u && n < left && n < m + 1u - at))   /* (a short run up to the wrap: read too) */
         return 0;
     UINT got;
-    if (f_read(&rcd.f[k], r->buf + 2u * at, n * 8u, &got) != FR_OK || got != n * 8u) {
+    uint32_t t0 = RCD_US();
+    FRESULT fr = f_read(&rcd.f[k], r->buf + 2u * at, n * 8u, &got);
+    if (RCD_US() - t0 > rcd.read_max) rcd.read_max = RCD_US() - t0;
+    if (fr != FR_OK || got != n * 8u) {
         rcd.fails++;
         rcd_close(k);                            /* (the card gone or damaged: the hit fades) */
         return 0;
@@ -447,9 +469,18 @@ static void rcd_serve(uint32_t us, uint32_t now)
     uint32_t t0 = RCD_US();
     if (!card_ready())
         return;
-    for (int more = 1; more && RCD_US() - t0 <= us;) {
-        more = 0;
-        for (uint32_t k = 0; k < MOD3_RING_N; k++) more |= rcd_ring(k, now);
+    uint8_t done = 0;                            /* (rings with nothing to do this service) */
+    while (RCD_US() - t0 <= us) {                /* one step at a time, the emptiest ring first (a claim to answer:
+                                                  * after any ring under a quarter full) */
+        uint32_t best = MOD3_RING_N, bf = ~0u;
+        for (uint32_t k = 0; k < MOD3_RING_N; k++) {
+            const mod_ring_v3 *r = &rec_rings->r[k];
+            if ((done >> k & 1u) || !r->req) continue;
+            uint32_t fill = r->req != r->ack ? (r->mask + 1u) / 4u : r->wr - r->rd;
+            if (fill < bf) bf = fill, best = k;
+        }
+        if (best == MOD3_RING_N) break;
+        if (!rcd_ring(best, now)) done |= (uint8_t)(1u << best);
         fm1_wdt_feed();
     }
     rcd.svc_n++;
@@ -481,15 +512,16 @@ static void rcd_poll(uint32_t now)
     rcd_serve(RCD_BUDGET_MS * 1000u, now);
 }
 
-/* editor command 95 (tools/card_stats.py): the rings' counters into v (10 of them); reset: the longest wait, after */
+/* editor command 95 (tools/card_stats.py): the rings' counters into v (12 of them); reset: the longest wait, after */
 static uint32_t rcd_stats(uint32_t *v, int reset)
 {
     uint32_t n = 0;
     for (uint32_t k = 0; k < MOD3_RING_N; k++) n += rec_rings->r[k].req != 0;
     v[0] = rcd.gap_max; v[1] = rcd.svc_n; v[2] = rcd.svc_us; v[3] = rec_rings->under; v[4] = rcd.opens;
     v[5] = rcd.fails; v[6] = rcd.reclaims; v[7] = rcd.kb; v[8] = rcd.short_ram; v[9] = n;
-    if (reset) rcd.gap_max = 0;
-    return 10u;
+    v[10] = rcd.open_max; v[11] = rcd.read_max;
+    if (reset) rcd.gap_max = rcd.open_max = rcd.read_max = 0;
+    return 12u;
 }
 /* ---- recording: a take into a card kit's pad (rec_store.c) ---- */
 static uint8_t *rcd_cw(void) { return rcd.stage + RCD_TH; }
