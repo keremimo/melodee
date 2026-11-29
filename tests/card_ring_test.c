@@ -191,7 +191,7 @@ static void fm1_irq_on(void) {}
 /* the card's stream (sd.c sd_app_*) over the RAM files: file k's sectors at lba (k + 1) << 16, in two runs (its second
  * half at | 0x8000: a fragmented file), each block CARD_BLOCK_US, a stream opened CARD_OPEN_US, now and then the card
  * busy inside itself (CARD_SPIKE_US every CARD_SPIKE_N blocks) */
-enum { SD_E_RANGE = -8, SD_E_BUSY = -11 };
+enum { SD_E_CRC = -5, SD_E_READ = -6, SD_E_RANGE = -8, SD_E_BUSY = -11 };
 static uint32_t hs_n0[NFILE], hs_lba, hs_left, hs_open, hs_blocks, hs_lent, hs_reopens, hs_have, hs_fetch, hs_next_us;
 static uint32_t hs_counts[5];
 static uint32_t hs_now(void);
@@ -246,6 +246,11 @@ static int sd_app_next(void *buf, uint32_t wait_us)
         hs_advance();
         if (!hs_have) { hs_counts[3]++; return SD_E_BUSY; }
     }
+#ifdef CARD_CRC_N
+    static uint32_t crc_n;
+    if (CARD_CRC_N && ++crc_n % CARD_CRC_N == 0u) { hs_fetch = hs_have = 0; return SD_E_CRC; }   /* (a damaged block:
+                                                  * sd.c ends the stream, the slots dropped) */
+#endif
     uint32_t k = (hs_lba >> 16) - 1u, o = hs_lba & 0xFFFFu, sec = o & 0x8000u ? hs_n0[k] + (o & 0x7FFFu) : o, at = sec * 512u;
     memset(buf, 0, 512);
     if (at < fs[k].size) memcpy(buf, fs[k].d + at, fs[k].size - at < 512u ? fs[k].size - at : 512u);

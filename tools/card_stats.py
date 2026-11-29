@@ -15,12 +15,13 @@ FIELDS = ('gap_max_us', 'services', 'service_us', 'underruns', 'opens', 'read_fa
 parser = argparse.ArgumentParser()
 parser.add_argument('--port', default='Melodee')
 parser.add_argument('--reset', action='store_true', help='reset the longest wait after reading it')
+parser.add_argument('--log', action='store_true', help='the last dropouts: what the card side looked like then')
 args = parser.parse_args()
 name_in = next(p for p in mido.get_input_names() if args.port in p)
 name_out = next(p for p in mido.get_output_names() if args.port in p)
 with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
     time.sleep(.2)
-    o.send(mido.Message('sysex', data=HEADER + ([1] if args.reset else [])))
+    o.send(mido.Message('sysex', data=HEADER + ([2] if args.log else [1] if args.reset else [])))
     end = time.monotonic() + 3
     while time.monotonic() < end:
         for m in i.iter_pending():
@@ -28,6 +29,15 @@ with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
                 d = m.data[4:]
                 n = d[1]
                 v = [sum(d[2 + k * 5 + j] << (7 * j) for j in range(5)) for k in range(n)]
+                if args.log:
+                    for i in range(0, len(v), 5):
+                        t, ch, a, b, c = v[i:i + 5]
+                        print(json.dumps({'at_ms': t, 'causes': {'pad_mid': ch & 15, 'key_mid': ch >> 4 & 15, 'dry': ch >> 8 & 15,
+                                          'pad_head': ch >> 16 & 15, 'key_head': ch >> 20 & 15, 'first_wait': ch >> 24 & 15},
+                                          'since_service_ms': a & 0xFFFF, 'stage': a >> 16 & 255, 'rings': a >> 24,
+                                          'emptiest_fill': b & 0xFFFF, 'emptiest': b >> 16 & 15, 'stream_ring': (b >> 20 & 15) - 1,
+                                          'emptiest_streams': b >> 24 & 1, 'fails_since': c & 0xFFFF, 'busy_since': c >> 16}))
+                    raise SystemExit(0)
                 out = dict(zip(FIELDS, v))
                 u = out['underruns']                      # (drum_real.c: a nibble per cause, they wrap at 15)
                 out['underruns'] = {'pad_mid': u & 15, 'key_mid': u >> 4 & 15, 'dry': u >> 8 & 15,

@@ -474,7 +474,7 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
 #endif
 #if MELODEE_CARD_RINGS
     case 95: {                                     /* card kits' rings: 1 resets the longest wait (tools/card_stats.py) */
-        uint32_t v[30], n = rcd_stats(v, na && a[0]);
+        uint32_t v[30], n = na && a[0] == 2u ? rcd_log_out(v) : rcd_stats(v, na && a[0]);   /* (2: the dropout log) */
         ed_b(0); ed_b(n);
         ed_u35s(v, n);
         break;

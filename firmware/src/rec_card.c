@@ -69,6 +69,7 @@ static uint32_t rcd_stage_n(void) { return RCD_TH + REC_CW; }
 #endif
 #define RCK_RUNS 6u
 typedef struct { uint32_t lba[RCK_RUNS], n[RCK_RUNS]; uint32_t nrun; } rck_run_t;
+#define RCD_NLOG 6u
 static struct {
     FIL f[MOD3_RING_N];                          /* each ring's file (open while req[k]) */
     FIL tf;                                      /* the take's (and rck_load's while none goes on) */
@@ -91,6 +92,9 @@ static struct {
     uint32_t ssec, staken;                       /* .. the file's sector it gives next; blocks it gave since opened */
     uint32_t streamed, switches, busy;           /* blocks the stream gave; streams opened for another ring; takes
                                                   * that found no block in yet (the card still on its way) */
+    uint8_t retry[MOD3_RING_N];                  /* each ring's damaged blocks in a row */
+    uint32_t log_under, log_fails, log_busy, nlog;   /* the dropout log: under as last seen, the counts then; entries */
+    uint32_t log[RCD_NLOG][5];                   /* .. the last RCD_NLOG dropouts (rcd_watch) */
 } rcd __attribute__((section(".pool")));
 static uint8_t rcd_blk[512] __attribute__((aligned(4), section(".pool")));   /* a streamed block, on its way to a ring */
 
@@ -507,6 +511,7 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
     r->ack = q;
 }
 #if RCD_STREAM
+#define RCD_RETRIES 4u                           /* a ring's damaged blocks in a row read again from the stream */
 #define RCD_WAIT_US 1500u                        /* the stream's next block waited for this long at most */
 #define RCD_FIRST_US 2000u                       /* a stream just opened: its first block waited for this long (the card
                                                   * answers in a ms or two), so a fresh hit isn't left a whole pass */
@@ -548,7 +553,14 @@ static int rcd_stream(uint32_t k, uint32_t rem)
     if (RCD_US() - t0 > rcd.read_max) rcd.read_max = RCD_US() - t0;
     if (rc == SD_E_BUSY) { rcd.busy++; return 2; }
     if (rc == SD_E_RANGE) { rcd_unstream(); return 1; }   /* (the run read: the next opens the file's next run) */
+    if (rc == SD_E_CRC || rc == SD_E_READ) {    /* (a damaged block: sd.c ended the stream to read it again; this
+                                                  * ring's next turn opens it there, FatFs only after RCD_RETRIES) */
+        rcd_unstream();
+        rcd.fails++;
+        return ++rcd.retry[k] <= RCD_RETRIES ? 2 : -1;
+    }
     if (rc) { rcd_unstream(); rcd.fails++; return -1; }
+    rcd.retry[k] = 0;
     const uint32_t *b = (const uint32_t *)(const void *)(rcd_blk + skip);
     for (uint32_t j = 0; j < n; j++) {
         uint32_t at = (wr + j) & m;
@@ -687,9 +699,43 @@ static void rcd_serve(uint32_t us, uint32_t now)
     if (rcd.svc_at) rcd.svc_at = RCD_US() | 1u;   /* (the wait counted from the service's end) */
 }
 /* a service: the wait since the last one counted while a ring is claimed, the card's turn if a ring wants it */
+/* a dropout (the synth counted an underrun since the last look): what the card's side looked like then, logged for
+ * card_stats.py log: when, which counts moved, the wait since the last service and the loop's stage, the rings claimed,
+ * the emptiest ring and the stream's, the card's failures and busy takes since the entry before */
+static void rcd_watch(uint32_t now)
+{
+    uint32_t u = rec_rings->under;
+    if (u == rcd.log_under)
+        return;
+    uint32_t n = 0, mk = 15u, mf = 0xFFFFu;
+    for (uint32_t k = 0; k < MOD3_RING_N; k++) {
+        const mod_ring_v3 *r = &rec_rings->r[k];
+        if (!r->req) continue;
+        n++;
+        uint32_t f = r->req != r->ack ? 0u : r->wr - r->rd;
+        if (f < mf) mf = f, mk = k;
+    }
+    uint32_t *e = rcd.log[rcd.nlog++ % RCD_NLOG], gap = rcd.svc_at ? (now - (rcd.svc_at & ~1u)) / 1000u : 0u;
+    e[0] = now / 1000u;
+    e[1] = u ^ rcd.log_under;
+    e[2] = (gap > 0xFFFFu ? 0xFFFFu : gap) | (uint32_t)RCD_STAGE() << 16 | n << 24;
+    e[3] = (mf > 0xFFFFu ? 0xFFFFu : mf) | mk << 16 | (uint32_t)rcd.sk << 20 | (mk < MOD3_RING_N && rcd.run[mk] ? 1u : 0u) << 24;
+    e[4] = ((rcd.fails - rcd.log_fails) & 0xFFFFu) | (rcd.busy - rcd.log_busy) << 16;
+    rcd.log_under = u;
+    rcd.log_fails = rcd.fails;
+    rcd.log_busy = rcd.busy;
+}
+static uint32_t rcd_log_out(uint32_t *v)         /* the log, oldest first: RCD_NLOG x 5 values (editor 95, 2) */
+{
+    uint32_t m = rcd.nlog < RCD_NLOG ? rcd.nlog : RCD_NLOG;
+    for (uint32_t i = 0; i < m; i++)
+        for (uint32_t j = 0; j < 5u; j++) v[i * 5u + j] = rcd.log[(rcd.nlog - m + i) % RCD_NLOG][j];
+    return m * 5u;
+}
 static void rcd_tick(void)
 {
     uint32_t now = RCD_US(), want = (uint32_t)rcd_wants();
+    rcd_watch(now);
     if (rcd.claimed && rcd.svc_at && now - (rcd.svc_at & ~1u) > rcd.gap_max) {
         rcd.gap_max = now - (rcd.svc_at & ~1u);
         rcd.gap_st = (uint32_t)rcd.st_at << 8 | RCD_STAGE();   /* (the main loop's stage at its ends) */
