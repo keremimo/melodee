@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Kerem Kilic (Ellic Studio)
-"""Read the card kits' ring counters (editor command 80) over MIDI: tools/card_stats.py [--port P] [--reset]."""
+"""Read the card kits' ring counters (editor command 95) over MIDI: tools/card_stats.py [--port P] [--reset]."""
 import argparse
 import json
 import time
 import mido
 
-HEADER = [0x7D, 0x46, 0x4C, 80]
+HEADER = [0x7D, 0x46, 0x4C, 95]
 FIELDS = ('gap_max_us', 'services', 'service_us', 'underruns', 'opens', 'read_fails', 'reclaims', 'kb_read',
           'no_ram', 'rings_now')
 
@@ -30,4 +30,4 @@ with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
                 print(json.dumps(dict(zip(FIELDS, v))))
                 raise SystemExit(0)
         time.sleep(.005)
-raise SystemExit('no reply (a build with card kits answers editor command 80)')
+raise SystemExit('no reply (a build with card kits answers editor command 95)')

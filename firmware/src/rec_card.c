@@ -481,7 +481,7 @@ static void rcd_poll(uint32_t now)
     rcd_serve(RCD_BUDGET_MS * 1000u, now);
 }
 
-/* editor command 80 (tools/card_stats.py): the rings' counters into v (10 of them); reset: the longest wait, after */
+/* editor command 95 (tools/card_stats.py): the rings' counters into v (10 of them); reset: the longest wait, after */
 static uint32_t rcd_stats(uint32_t *v, int reset)
 {
     uint32_t n = 0;

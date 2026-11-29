@@ -55,7 +55,7 @@ static int32_t rck_new(void);
 static int rck_delete(uint32_t c);
 static int rck_ready(uint32_t c);
 static uint32_t rcd_stage_n(void);
-static uint32_t rcd_stats(uint32_t *v, int reset);   /* (editor command 80: the rings' counters, how many) */                /* (a card take's stage: its bytes) */
+static uint32_t rcd_stats(uint32_t *v, int reset);   /* (editor command 95: the rings' counters, how many) */                /* (a card take's stage: its bytes) */
 #else
 #define rec_rings ((mod_rings_v3 *)0)
 #define rec_cpad ((const mod_cpad_v3 *)0)
