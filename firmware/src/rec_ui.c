@@ -54,6 +54,7 @@ enum { KLD_OFF, KLD_PREP, KLD_FEED, KLD_END };              /* ks.load: From car
 static volatile struct { uint8_t note, down, news, rel, rels; uint32_t t; } kh;   /* (rel: a note let go: its pad
                                                   * the last struck one's, the press ends: kit_rec_poll) */
 static const sheet_row_t SHEET_KIT[], SHEET_KITC[];
+static uint32_t kt_rows(int card);                     /* (below the sheets: their rows) */
 #define KS_PAR 10u                                      /* Sound's rows from the synth, at most (its rec_par) */
 static sheet_row_t ks_rows[1u + KS_PAR];                /* Sound: the Pad, then the synth's rows */
 static char ks_lab[KS_PAR][MOD3_RP_TEXT];
@@ -98,8 +99,8 @@ static void kt_sheet(uint32_t sel)
         int32_t v = kt_value(ks.slot);
         str_cpy(t, d && d->fmt == F_ENUM && d->names && v >= d->min && v <= d->max ? d->names[v] : "", 6);
     }
-    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, 9u);
-    else sheet_open(t, "record", SHEET_KIT, 7u);
+    if (KT_CARD()) sheet_open(t, "record", SHEET_KITC, kt_rows(1));
+    else sheet_open(t, "record", SHEET_KIT, kt_rows(0));
     pop.sel = (uint8_t)sel;
 }
 /* the synth's rec_stream (MOD3_TS_*): MOD3_TK_* */
@@ -274,8 +275,8 @@ static void kit_rec_open(void)
         uint32_t ck = (uint32_t)rck_of(TSEL);
         if (!rck_ready(ck)) { ui_say("CARD KIT MISSING", rck_name(ck)); return; }
         r = (int32_t)(MOD3_NREC + ck);
-    } else if (r < 0 && card_ready() && (made = rck_new()) >= 0)
-        r = (int32_t)(MOD3_NREC + (uint32_t)made);      /* a card in: a card kit of its own (takes as long as the card) */
+    } else if (card_ready() && (made = rck_new()) >= 0)
+        r = (int32_t)(MOD3_NREC + (uint32_t)made);      /* a card in: always a card kit (takes as long as the card) */
 #endif
     if (r >= 0) u = (uint32_t)r;
     else while (u < n && rec_used(u)) u++;              /* (a pad the audio does not list is still the kit's) */
@@ -495,6 +496,7 @@ static const sheet_row_t SHEET_KITC[] = {{"Pad", kt_pad_v, kt_pad_turn, kt_pad_a
 #else
 static const sheet_row_t SHEET_KITC[1];
 #endif
+static uint32_t kt_rows(int card) { return card ? (uint32_t)(sizeof SHEET_KITC / sizeof SHEET_KITC[0]) : (uint32_t)(sizeof SHEET_KIT / sizeof SHEET_KIT[0]); }
 /* a frame drawn since the state was shown (ui_input runs between frames): "Preparing" and "Saving" are on the screen
  * before the main loop goes away for them */
 static int kt_drawn(void)
