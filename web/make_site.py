@@ -369,12 +369,15 @@ def main(pkg, version, out, nightly=None, installer_only=False, rc=None, manual=
         (fw / "rc.json").write_text(json.dumps(rc_meta, indent=2) + "\n")
     lic = HERE.parent / "LICENSES"                  # the packages hold JieLi SDK files (Apache-2.0): their
     (fw / "LICENSES").mkdir(exist_ok=True)          # licence travels next to it, with Melodee's own
-    names = sorted(f.name for f in lic.glob("*.txt"))
-    for n in names:
+    current = {f.name for f in lic.glob("*.txt")}
+    for n in current:
         shutil.copy(lic / n, fw / "LICENSES" / n)
+    # The index names every text in the folder, an earlier publish's too: the older releases the installer still
+    # offers may hold code under a licence this tree no longer has (1.0.0 to 1.1.0: the Schwung tape delay, MIT).
+    names = sorted(f.name for f in (fw / "LICENSES").glob("*.txt"))
     (fw / "LICENSES" / "index.html").write_text(    # the installer links this folder: Pages lists no folders
         '<!doctype html><meta charset="utf-8"><title>Melodee licences</title><h1>Licence texts</h1><ul>'
-        + "".join(f'<li><a href="{n}">{n}</a></li>' for n in names)
+        + "".join(f'<li><a href="{n}">{n}</a>{"" if n in current else " (earlier releases)"}</li>' for n in names)
         + '</ul><p><a href="../LICENSING.md">LICENSING.md</a> · <a href="../LICENSE">LICENSE (GPL-3.0)</a></p>\n',
         encoding="utf-8")
     for doc in ("LICENSE", "LICENSING.md"):
