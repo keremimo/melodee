@@ -163,6 +163,20 @@ static int rck_live(void)                        /* a card kit can play: the scr
     return 0;
 }
 /* slot c's heads: their RAM given back, the table emptied (the audio has left them when this returns) */
+/* card data's RAM (heads, file records, rings): the cache's bank first, then the retained one, the banks a synth
+ * module's code can use (RESOURCE_CODE_SKIP) last, so the card never cuts the room a synth needs. SPI1's DMA does not
+ * reach the cache's RAM: sd.c reads through sd_blk there */
+#define RCD_ALL (((1u << RESOURCE_BANKS) - 1u))
+static void *rcd_alloc_data(uint32_t id, uint32_t bytes)
+{
+    void *p;
+    UA_MEMORY_GUARD_OFF();
+    if (!(p = resource_allocate_impl(id, bytes, 0, RCD_ALL & ~(1u << RESOURCE_CACHE_BANK))) &&
+        !(p = resource_allocate_impl(id, bytes, 0, RCD_ALL & ~(1u << 1))))
+        p = resource_allocate_impl(id, bytes, 0, 0);
+    UA_MEMORY_GUARD_ON();
+    return p;
+}
 static void rck_drop(uint32_t c)
 {
     rec_gen++;
@@ -199,9 +213,7 @@ static int rck_load(uint32_t c)
     }
     rck[c].missing = 0;
     if (!total) return 0;
-    UA_MEMORY_GUARD_OFF();                       /* (not the cache's RAM: SPI1's DMA does not reach it) */
-    mem = resource_allocate_impl(RES_CARD_KIT0 + c, total + MOD3_RPAD * sizeof(FIL), 0, 1u << RESOURCE_CACHE_BANK);
-    UA_MEMORY_GUARD_ON();
+    mem = rcd_alloc_data(RES_CARD_KIT0 + c, total + MOD3_RPAD * sizeof(FIL));
     if (!mem) { rcd.short_ram++; return -1; }
     FIL *tpl = (FIL *)(void *)mem;
     memset(tpl, 0, MOD3_RPAD * sizeof(FIL));
@@ -338,15 +350,11 @@ static void rcd_lost(void)
     if (rcd.take) { rcd.take = 0; rcd.tn = 0; }
     rckl.gen = 0;
 }
-/* ring k's RAM: RCD_SLICES slices, outside the cache's RAM first (SPI1's DMA does not reach it: sd.c reads through
- * sd_blk there); 0 none (the hit fades at its head's end) */
+/* ring k's RAM: RCD_SLICES slices (rcd_alloc_data); 0 none (the hit fades at its head's end) */
 static uint32_t *rcd_buf(uint32_t k)
 {
     if (!rcd.buf[k]) {
-        UA_MEMORY_GUARD_OFF();
-        void *p = resource_allocate_impl(RES_CARD_RING + k, RCD_SLICES * 8u, 0, 1u << RESOURCE_CACHE_BANK);
-        if (!p) p = resource_allocate_impl(RES_CARD_RING + k, RCD_SLICES * 8u, 0, 0);
-        UA_MEMORY_GUARD_ON();
+        void *p = rcd_alloc_data(RES_CARD_RING + k, RCD_SLICES * 8u);
         if (!p) rcd.short_ram++;
         rcd.buf[k] = (uint32_t *)p;
     }
