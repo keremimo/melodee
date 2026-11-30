@@ -32,7 +32,27 @@
  * again, with contact 1 held or open for less than the release) sounds again: a release and a new note, the
  * velocity from the time contact 2 was open (fm1_in.notes_retrig for the 27 keys, as seq.c keyboard_block
  * sees no edge; two queue entries for the outer keys). VELOCITY (smk_vel_curve) remaps the curves' output
- * for keys and pads. The last presses are logged for the console (smk_hit, `keys`). */
+ * for keys and pads. The last presses are logged for the console (smk_hit, `keys`).
+ *
+ * Ghost keys and bounce: the two contacts are a Schmitt pair. The note is on while contact 2 reads
+ * closed (contact 1 reads closed with it: a contact-2 closure latches contact 1 down while it
+ * lasts), off after both contacts have been open SMK_KEY_REL frames (~13 ms: a marginal contact
+ * separating under a finger resting at the make point reads open a few ms at a time - a held note
+ * ends only on a lift that lasts); in between - contact 1 closed, contact 2 open - whatever was
+ * sounding keeps sounding. A strike in progress (contact 1 closed, no note yet) rides out an open
+ * blip the same way, up to SMK_STRIKE_REL frames, keeping its original contact-1 timing: a blip
+ * that cleared it would re-arm the timing at the re-closure, and the collapsed gap would sound a
+ * soft press at near maximum velocity. A contact 2 that appears without a contact-1 phase (both
+ * contacts read closed in one frame, or contact 2 alone) is a candidate that plays only after
+ * SMK_CAND closed frames in a row: a scan slip (a delayed or lost tick of the 10 kHz ISR, a
+ * settle time collapsed by back-to-back ticks) smears one physical column's closures into the
+ * next bucket for a frame or two, and contact-2 bounce after a release reads the same - either
+ * would otherwise sound at once, at maximum velocity, as a key never pressed. A strike whose
+ * contact 1 was seen first still plays the moment contact 2 closes. A key struck again before a
+ * full lift (contact 2 reopened SMK_KEY_RETRIG frames, contact 1 held) sounds again once its
+ * re-closure has held SMK_RSTRIKE_HOLD frames: a re-closure of a few frames - contact-2 chatter
+ * on a key resting on, or lifting off, contact 1 - is dropped, so it can neither retrigger nor
+ * end the note that is still sounding, as are the vanishing candidates. */
 #pragma once
 #include <stdint.h>
 #include "fm1_time.h"
@@ -62,8 +82,29 @@
 #define SMK_KEY_F3 5u             /* keybed key 5 = F3: keys 5..31 are the FM-1's 27 note keys (bits 0..26) */
 #define SMK_DEB_RELEASE 4u        /* frames open in a row: a button release (~6 ms) */
 #define SMK_DEB_PRESS 2u          /* frames closed in a row: a button press (~3 ms) */
-#define SMK_KEY_REL 3u            /* frames with contact 1 open: a key release (~5 ms) */
-#define SMK_KEY_RETRIG 1u         /* frames with contact 2 open (the note on) beyond the first before its reclose is a new strike (~3 ms) */
+#define SMK_KEY_REL 8u            /* frames with both contacts open before a sounding note ends (~13 ms:
+                                   * a marginal contact-1 separating under a finger resting at the make
+                                   * point reads open a few ms at a time - only a lift that lasts ends
+                                   * the note; a release is not time-critical to the frame) */
+#define SMK_STRIKE_REL 24u        /* frames of both open that clear a strike in progress - contact 1 made,
+                                   * the note not yet sounded (~38 ms): a blip that cleared it would re-arm
+                                   * its timing at the re-closure, and the collapsed gap would sound a soft
+                                   * press at near maximum velocity, so the strike outlives all but a real
+                                   * lift and the next sighting keeps the original contact-1 time (an
+                                   * aborted press re-touched this soon is timed soft - the gentle error,
+                                   * and nothing sounds from a not-yet-sounding key, so no latency cost) */
+#define SMK_KEY_RETRIG 3u         /* frames with contact 2 open (the note on) beyond the first before its reclose is a
+                                   * new strike (~6 ms: briefer contact-2 chatter on a held key is not a strike) */
+#define SMK_CAND 3u               /* closed frames in a row before a contact-2 closure with no contact-1 phase sounds:
+                                   * a ghost (a scan-smeared closure) or contact-2 bounce after a release lives
+                                   * one or two frames, a key held down does not */
+#define SMK_RSTRIKE_HOLD 8u       /* closed frames in a row before a pending re-strike sounds (~13 ms: a hand
+                                   * re-pressing a half-lifted key holds contact 2 down for tens of ms, while
+                                   * contact-2 chatter - a dirty contact separating under a lifting finger -
+                                   * reads closed again for a few ms only; a re-closure that short must not
+                                   * end the note that is still sounding) */
+#define SMK_TICK_LO 90u           /* a tick gap below this (us): back-to-back ticks, the settle time collapsed */
+#define SMK_TICK_HI 160u          /* above this: a tick was lost, the latch-to-read pairing slipped a column */
 #define SMK_ENC_DIV 4             /* decoder counts a step: a detent is a whole quadrature cycle (the stock's 2
                                    * gave two UI steps a click, as the FM-1 has one) */
 enum { FM1_BTN_OCT_DOWN = 4, FM1_BTN_OCT_UP = 5 };
@@ -157,7 +198,8 @@ static volatile struct {
     uint8_t key_vel[FM1_NKEY];   /* MIDI velocity 1..127 of each key's last press (a pad: its white key's) */
     uint8_t raw[FM1_NCOL];       /* last frame, rows packed, 1 = closed */
     uint8_t cnt[FM1_NBTN];       /* button debounce */
-    uint8_t ks_stab[FM1_NKEY];   /* the contacts' settled state: 0 open, 1 contact 1, 3 both */
+    uint8_t ks_stab[FM1_NKEY];   /* the contacts' settled state: 0 open, 1 contact 1, 3 both, 2 a candidate
+                                   * (contact 2 with no contact-1 phase yet), 4 a pending re-strike */
     uint8_t ks_rel[FM1_NKEY];    /* frames with both contacts open */
     uint8_t ks_open[FM1_NKEY];   /* frames since contact 2 opened with the note on (saturates) */
     uint32_t ks_t1[FM1_NKEY];    /* fm1_ticks() when contact 1 closed, or contact 2 opened with the note on */
@@ -399,15 +441,24 @@ static void smk__keys(uint32_t now)
     for (k = 0; k < FM1_NKEY; k++) {
         uint32_t s = smk__closed(SMK_KEYC[k][0]) | smk__closed(SMK_KEYC[k][1]) << 1, st = fm1_in.ks_stab[k];
         uint32_t on = (uint32_t)(fm1_in.keys >> k) & 1u;
-        if (s == 2u)                                      /* contact 2 without 1: treat as both */
+        if (s == 2u)                                      /* contact 2 without 1: contact 1 is latched down
+                                                           * while contact 2 reads closed (the Schmitt pair) */
             s = 3u;
         if (s == 0u) {                                    /* both open: a release after a few frames */
             if (st == 0u) {
                 fm1_in.ks_rel[k] = 0;
                 continue;
             }
-            if (++fm1_in.ks_rel[k] < SMK_KEY_REL)
+            if (st == 2u) {                               /* a candidate that opened again: not a key */
+                fm1_in.ks_stab[k] = 0;
+                fm1_in.ks_rel[k] = 0;
                 continue;
+            }
+            if (st == 4u)                                 /* the pending re-strike is moot: the key is lifting */
+                fm1_in.ks_stab[k] = 3u;                   /* (its release debounce runs as from both closed) */
+            if (++fm1_in.ks_rel[k] < (on ? SMK_KEY_REL : SMK_STRIKE_REL))
+                continue;                                  /* (a sounding note ends on a lift that lasts; a
+                                                           * strike rides out a blip with its timing kept) */
             fm1_in.ks_rel[k] = 0;
             fm1_in.ks_stab[k] = 0;
             if (on)
@@ -423,12 +474,46 @@ static void smk__keys(uint32_t now)
         if (st == 0u)
             fm1_in.ks_t1[k] = now;                        /* contact 1 made (or both in one frame) */
         if (s == 3u) {                                    /* contact 2 made */
-            if (!on)
+            if (st == 2u) {                               /* the candidate's next closed frame */
+                if (++fm1_in.ks_open[k] >= SMK_CAND - 1u) {
+                    smk__strike(k, now, 0);               /* closed SMK_CAND frames in a row: a real strike,
+                                                           * timed from its first sighting */
+                    fm1_in.ks_stab[k] = 3u;
+                    fm1_in.ks_open[k] = 0u;
+                }
+                continue;                                  /* (a candidate does nothing else this frame) */
+            } else if (st == 4u) {                        /* the pending re-strike's next closed frames */
+                if (++fm1_in.ks_open[k] >= SMK_RSTRIKE_HOLD - 1u) {
+                    smk__strike(k, now - (SMK_RSTRIKE_HOLD - 1u) * 100u * (uint32_t)FM1_NCOL * FM1_TICKS_PER_US, 1);
+                                                           /* held like a hand's re-press: the note again,
+                                                           * timed from its reopening less the frames the
+                                                           * re-closure was held before it sounded - the
+                                                           * same re-press after a full lift sounds the same */
+                    fm1_in.ks_stab[k] = 3u;
+                    fm1_in.ks_open[k] = 0u;
+                }
+                continue;                                  /* (while pending it does nothing else; a reopen
+                                                           * or a lift below drops it) */
+            } else if (!on && st == 0u) {                   /* both at once, no contact-1 phase seen: a candidate */
+                fm1_in.ks_stab[k] = 2u;
+                fm1_in.ks_open[k] = 0u;                   /* its closed frames so far: it plays on SMK_CAND */
+                continue;
+            } else if (!on)
                 smk__strike(k, now, 0);                   /* the note, timed from contact 1 */
-            else if (st == 1u && fm1_in.ks_open[k] >= SMK_KEY_RETRIG)
-                smk__strike(k, now, 1);                   /* struck again before a full lift, timed from its reopening */
+            else if (st == 1u && fm1_in.ks_open[k] >= SMK_KEY_RETRIG) {
+                fm1_in.ks_stab[k] = 4u;                   /* a pending re-strike: it sounds only after its
+                                                           * re-closure holds SMK_RSTRIKE_HOLD frames */
+                fm1_in.ks_open[k] = 0u;                   /* (its closed frames so far; chatter is not a strike) */
+                continue;
+            }
         } else if (st == 3u && on) {                      /* 3 -> 1: still down; a re-strike is timed from here */
             fm1_in.ks_t1[k] = now;
+            fm1_in.ks_open[k] = 0;
+        } else if (st == 2u) {                            /* candidate -> contact 1 alone: the key is real */
+            fm1_in.ks_open[k] = 0;
+        } else if (st == 4u) {                            /* pending -> contact 1 alone: the re-closure was
+                                                           * too brief to be a press; the note that never lifted
+                                                           * keeps sounding */
             fm1_in.ks_open[k] = 0;
         }
         fm1_in.ks_stab[k] = (uint8_t)s;
@@ -653,7 +738,9 @@ FM1_INLINE void smk__adc_start(uint32_t ch)
 static void fm1_input_tick(void)
 {
     static const uint8_t CH[3] = {SMK_ADC_PADA, SMK_ADC_PADB, SMK_ADC_MUXC};
-    uint32_t col = smk_col, next;
+    static uint32_t last;
+    static uint8_t frz;
+    uint32_t col = smk_col, next, now, gap;
     if (smk_adc_slot != 0xFF) {                              /* the conversion of the last tick */
         if (SMK_ADC_CON & 0x80u) {
             fm1_in.adc_ok++;
@@ -665,7 +752,22 @@ static void fm1_input_tick(void)
         SMK_ADC_CON = 0;
         smk_adc_slot = 0xFF;
     }
-    fm1_in.raw[col] = (uint8_t)smk__rows();
+    /* A tick that started off the 100 us grid (the ISR after one that overran it, or one that waited out
+     * masked IRQs) reads its rows close to the last latch, or pairs them with a column latched for another
+     * bucket: a pressed key's closure lands in the next bucket, and a contact-2 closure there sounds a
+     * note at maximum velocity. Hold the last frame's reading for the columns around such a tick (at most
+     * three in a row: a key held through them reads the same). */
+    now = fm1_ticks();
+    gap = now - last;
+    last = now;
+    if (gap < SMK_TICK_LO * FM1_TICKS_PER_US || gap > SMK_TICK_HI * FM1_TICKS_PER_US) {
+        if (frz < 3u)
+            frz = 3u;
+    }
+    if (frz)
+        frz--;                                            /* keep the last frame's bucket */
+    else
+        fm1_in.raw[col] = (uint8_t)smk__rows();
     if (col == 0u)                                           /* a new frame: its LED group */
         smk__common(smk_grp);
     smk__latch();                                            /* the word shifted last tick */
