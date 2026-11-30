@@ -10,8 +10,11 @@
  *   - the contacts bouncing (runs of 30..700 us for up to 3 ms) on the way down and up: one note each way;
  *   - contact 2 before contact 1, both in one frame, one tick apart: one note, full velocity;
  *   - struck again without a full lift (contact 2 reopens and recloses while contact 1 stays closed): a note
- *     each strike, a quick chatter of contact 2 (one frame) is not one;
- *   - fast repeats (contact 1 open for 2 ms, inside the release debounce): every press sounds;
+ *     each strike, a quick chatter of contact 2 (one frame) is not one; a reclosure inside SMK_KEY_RETRIG
+ *     frames of contact 2 opening, and one that does not hold SMK_RSTRIKE_HOLD frames, is not one either -
+ *     the note that is sounding keeps sounding;
+ *   - fast repeats (contact 1 open for 2 ms, inside the release debounce): every press sounds; a full lift
+ *     releases only after SMK_KEY_REL frames with both contacts open - a lift that lasts;
  *   - a slow press (100 ms): still a note, at the floor;
  *   - the queue of the 10 outer keys: 30 presses in one block, their order and velocities, the overflow drops
  *     a press rather than a release;
@@ -277,11 +280,12 @@ int main(void)
                 if (!ev[j].on) {
                     if (ev[j].us < t0 + gap + hold)
                         early++;
-                    if (ev[j].us > c1.t[c1.n - 1u] + 12000u)
+                    if (ev[j].us > c1.t[c1.n - 1u] + SMK_KEY_REL * 1600u + 8000u)   /* the release waits out
+                        SMK_KEY_REL frames of both open, then a block delivers it */
                         hang++;
                 }
         }
-        check("bouncy: no note-off while the key is held, none later than 12 ms after the last bounce", early == 0u && hang == 0u);
+        check("bouncy: no note-off while the key is held, none later than the release debounce and a block after the last bounce", early == 0u && hang == 0u);
     }
 
     /* orders */
@@ -312,11 +316,14 @@ int main(void)
         uint32_t fast, slow;
         reset(); key = 20; edge(&c1, 10000u); edge(&c2, 15000u); edge(&c2, 40000u); edge(&c2, 44000u); edge(&c2, 80000u); edge(&c1, 85000u);
         run(120000u);
+        check("contact 2 back within 4 ms (chatter on a held key): no new note, the one sounding keeps sounding", ons() == 1u && offs() == 1u && alternate());
+        reset(); key = 20; edge(&c1, 10000u); edge(&c2, 15000u); edge(&c2, 40000u); edge(&c2, 48000u); edge(&c2, 80000u); edge(&c1, 85000u);
+        run(120000u);
         fast = nev >= 3u ? ev[2].vel : 0u;
         reset(); key = 20; edge(&c1, 10000u); edge(&c2, 15000u); edge(&c2, 40000u); edge(&c2, 70000u); edge(&c2, 100000u); edge(&c1, 105000u);
         run(140000u);
         slow = nev >= 3u ? ev[2].vel : 0u;
-        printf("smk keys: re-strike after 4 ms -> %u, after 30 ms -> %u\n", (unsigned)fast, (unsigned)slow);
+        printf("smk keys: re-strike after 8 ms -> %u, after 30 ms -> %u\n", (unsigned)fast, (unsigned)slow);
         check("a re-strike's velocity follows how fast contact 2 came back", fast >= 100u && slow < fast && slow >= 1u);
     }
 
@@ -331,9 +338,38 @@ int main(void)
     run(400000u);
     check("8 fast repeats, bouncy: 8 note-ons and 8 note-offs", ons() == 8u && offs() == 8u && alternate());
     reset(); key = 12;
-    for (i = 0; i < 10u; i++) press(10000u + i * 25000u, 3000u, 12000u, 8000u, 0);
+    for (i = 0; i < 10u; i++) press(10000u + i * 100000u, 3000u, 55000u, 25000u, 0);
+    run(1100000u);
+    printf("smk keys: 10 trill repeats (100 ms period, a full lift): %u note-ons, %u note-offs\n", (unsigned)ons(), (unsigned)offs());
+    check("10 trill repeats at 10 Hz with a full lift: 10 note-ons and 10 note-offs", ons() == 10u && offs() == 10u && alternate());
+    reset(); key = 12;
+    for (i = 0; i < 10u; i++) press(10000u + i * 25000u, 3000u, 8000u, 8000u, 0);
     run(300000u);
-    check("10 repeats at 40 Hz with a full lift: 10 note-ons and 10 note-offs", ons() == 10u && offs() == 10u && alternate());
+    printf("smk keys: 10 flutter repeats at 40 Hz (contact 2 down 8 ms, contact 1 up 2 ms): %u note-ons, %u note-offs\n", (unsigned)ons(), (unsigned)offs());
+    check("a 40 Hz flutter, contact 2 down 8 ms only: one note kept sounding, no retriggers", ons() == 1u && offs() == 1u && alternate());
+    {   /* a strike in progress rides out an open blip (contact 1 made, contact 2 not yet): its
+         * timing is the original contact-1 sighting, not the re-closure - a blip that cleared it
+         * would collapse the gap and sound a soft press at near maximum velocity */
+        reset(); key = 20;
+        edge(&c1, 10000u); edge(&c1, 40000u); edge(&c1, 41600u);      /* contact 1 made, a blip, back */
+        edge(&c2, 80000u); edge(&c2, 130000u); edge(&c1, 132000u);
+        run(160000u);
+        printf("smk keys: a 70 ms strike with a blip at 30 ms -> vel %u\n",
+               (unsigned)first_vel());
+        check("a strike rides out a blip: one note, its original (70 ms) timing kept",
+              ons() == 1u && offs() == 1u && first_vel() <= 15u);
+    }
+    {   /* a sounding note rides out a blip of both contacts open */
+        reset(); key = 20;
+        edge(&c1, 10000u); edge(&c2, 16000u);
+        edge(&c1, 40000u); edge(&c2, 40000u);                          /* both open: the blip */
+        edge(&c1, 41600u); edge(&c2, 41600u);                          /* back */
+        edge(&c2, 130000u); edge(&c1, 132000u);
+        run(160000u);
+        check("a sounding note rides out a blip of both open: still one note, still held",
+              ons() == 1u && offs() == 1u && ev[nev - 1u].us > 100000u);   /* the off follows the
+                                                           * final lift, not the blip */
+    }
 
     /* the outer keys: the queue */
     {
