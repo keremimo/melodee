@@ -19,9 +19,17 @@ enum { DVT_PUNCH, DVT_ROUND, DVT_SNARE, DVT_CLAP, DVT_HATC, DVT_HATO, DVT_TOM, D
 #endif
 #define DK_NUSER 8u
 /* card kits (mod_abi3.h host 7): KIT 17..20 after the flash's eight, the host's card kits playing (any number on the
- * card, MOD3_NCKIT at once); a host without the card never offers them */
+ * card, MOD3_NCKIT at once); a host without the card never offers them, and a build without it (MELODEE_SD 0, the
+ * standard one: melodee.c) has none: DRK_CARD 0, the kits' code for them left out (drum_kit.h) */
+#ifndef DRK_CARD
+#if defined(MELODEE_SD) && MELODEE_SD
+#define DRK_CARD 1
+#else
+#define DRK_CARD 0
+#endif
+#endif
 #ifndef DK_NCARD
-#define DK_NCARD (MELODEE_USER_KITS ? 4u : 0u)
+#define DK_NCARD (MELODEE_USER_KITS && DRK_CARD ? 4u : 0u)
 #endif
 #define DK_CARD0 (DK_USER0 + (int)DK_NUSER)
 #define DK_KIT_MAX (DK_USER0 + (int)(DK_NUSER + DK_NCARD) - 1)

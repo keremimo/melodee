@@ -687,6 +687,8 @@ def main():
             BOARD_DEFS[BOARD] = [*BOARD_DEFS[BOARD], f'-DSMK_MODEL="{model}"']
             BOARD_LOCK[BOARD] = f"stub_smk37-{MODEL}.lock"
             stem += "-" + MODEL
+    if os.environ.get("MELODEE_SD") == "1":     # the m-card build (melodee.c MELODEE_SD): its own package
+        stem += "-card"
     name = f"{stem}.fwsc"
     if a.no_core1_fallback:
         os.environ["MELODEE_CORE1_FALLBACK"] = "0"

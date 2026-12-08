@@ -396,9 +396,9 @@ function mockTables() {
        "editor: PHASE, VOICE, TRIO, WHEEL, PHYS and NOISE retired (no handle); a free handle has no presets");
     const kits = ["808", "909", "SID KIT", "CR78", "FM KIT", "SAMPLER"].map((n) => m0.tables.ENG.find((e) => e.name === n));
     ok(dr.name === "808" && dr.edit.map((d) => d.label).join() === "KIT,TUNE,TONE,DECY,SNAP,ACC,KICK,DRV" &&
-       kits.every((k) => k && k.edit[0].label === "KIT") && kits.map((k) => k.edit[0].min + ".." + k.edit[0].max).join() === "4..4,5..5,6..6,7..7,8..8,9..20" &&
+       kits.every((k) => k && k.edit[0].label === "KIT") && kits.map((k) => k.edit[0].min + ".." + k.edit[0].max).join() === "4..4,5..5,6..6,7..7,8..8,9..16" &&
        kits.map((k) => k.presets.map((p) => p.name).join("+")).join() === "808 KIT,909 KIT,SID KIT+SID DIGI,CR78 KIT,FM KIT,KIT 1+KIT 2+KIT 3+KIT 4+KIT 5+KIT 6+KIT 7+KIT 8",
-       "editor: the kits, synths of their own (KIT TUNE TONE DECY SNAP ACC KICK DRV): 808, 909, SID KIT, CR78, FM KIT, SAMPLER (KIT 1..8, CARD 1..4)");
+       "editor: the kits, synths of their own (KIT TUNE TONE DECY SNAP ACC KICK DRV): 808, 909, SID KIT, CR78, FM KIT, SAMPLER (KIT 1..8)");
   }
   const dj = join(HERE, "../build/host/desc.json");
   if (!existsSync(dj)) { console.log("editor: mock tables == firmware (no build/host/desc.json)        skip"); return; }

@@ -1909,8 +1909,7 @@ function makeMockDevice(opt = {}) {
     const H = [ENG[0], by("MIDI Track"), by("PROPHET"), by("FM6"), by("CZ-1"), by("SID"), kit("808", 4, 4, pre("808 KIT")),
                kit("909", 5, 5, pre("909 KIT")), kit("SID KIT", 6, 6, pre("SID KIT", "SID DIGI")), kit("CR78", 7, 7, pre("CR78 KIT")),
                kit("FM KIT", 8, 8, pre("FM KIT")), kit("SAMPLER", 9, 16, sampler)];
-    /* SAMPLER's card kits (firmware rec_card.c): KIT 17..20, the four slots the m-card's kits play in */
-    H[11].edit[0] = {...H[11].edit[0], max: 20, names: [...H[11].edit[0].names, "CARD 1", "CARD 2", "CARD 3", "CARD 4"]};
+    /* (the standard build's: the m-card build's SAMPLER adds its card kits, KIT 17..20, in the tables a device sends) */
     while (H.length < 30) H.push({name:"-",titles:["-","-"],edit:Array(8).fill(NONE),presets:[]});
     ENG.splice(0, ENG.length, ...H);
   }

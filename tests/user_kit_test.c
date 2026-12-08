@@ -151,10 +151,10 @@ int main(void)
     static int32_t a[GROOVE], b[GROOVE];
     static int16_t y[FS * 4u], z[FS * 4u];
     memset(nor, 0xFF, sizeof nor);
-    check("KIT 9..16 are SAMPLER's: eight kits after FM, names KIT 1..8 until named, then the card kits' four slots",
-          DK_USER0 == DK_FM + 1 && DK_KIT_MAX == DK_USER0 + 11 && ENG_SAMPLER.edit[0].max == DK_KIT_MAX && ENG_SAMPLER.edit[0].min == DK_USER0 &&
+    check("KIT 9..16 are SAMPLER's: eight kits after FM, names KIT 1..8 until named (the m-card build: then its four card kits)",
+          DK_USER0 == DK_FM + 1 && DK_KIT_MAX == DK_USER0 + 7 + (int)DK_NCARD && ENG_SAMPLER.edit[0].max == DK_KIT_MAX && ENG_SAMPLER.edit[0].min == DK_USER0 &&
           !strcmp(N_DRUM_KIT[DK_USER0], "KIT 1") && !strcmp(N_DRUM_KIT[DK_USER0 + 7], "KIT 8") &&
-          !strcmp(N_DRUM_KIT[DK_KIT_MAX], "CARD 4"));
+          !strcmp(N_DRUM_KIT[DK_KIT_MAX], DK_NCARD ? "CARD 4" : "KIT 8"));
 
     check("sixteen pad records written, checked and published into KIT 3, its name ROCK", make_kit(2, 0, "ROCK") == 0 &&
           rec_used(2) == 1 && rec_tab[2u * MOD3_RPAD + 9u].n == (rlen[9] + DRK_SECBYTES - 1u) / DRK_SECBYTES);

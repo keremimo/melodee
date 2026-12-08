@@ -66,9 +66,10 @@
                                  * wherever the build has Bluetooth and the editor; MELODEE_BLE_EDITOR=0 leaves it out */
 #endif
 #ifndef MELODEE_SD
-#define MELODEE_SD (!BOARD_SMK37 && MELODEE_FLASH && MELODEE_OTA)   /* a microSD card on the m-card board (sd.c, sd_fs.c): projects,
-                                 * presets, kits, samples, synths and a USB drive on the card. FM-1 only (the board sits on
-                                 * its LCD cable); found by asking the card, so a unit without the board shows no CARD page */
+#define MELODEE_SD 0             /* a microSD card on the m-card board (sd.c, sd_fs.c): projects, presets, kits, samples,
+                                 * synths and a USB drive on the card. Its own build (MELODEE_SD=1 ./build.sh: the
+                                 * package build/melodee-card.fwsc), FM-1 only (the board sits on its LCD cable): the
+                                 * standard build holds none of it, the card's part of SAMPLER included */
 #endif
 #ifndef MELODEE_MSC
 #define MELODEE_MSC (MELODEE_SD && MELODEE_USB_AUDIO)   /* GLO > CARD's USB drive: the card as a USB mass-storage device

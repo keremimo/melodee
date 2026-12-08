@@ -138,8 +138,13 @@ _Static_assert(DK_NUSER <= MOD3_NREC && DRK_NPAD == MOD3_RPAD && DK_NCARD <= MOD
 #define drk_user mod_imp_rec
 #define drk_list mod_imp_rec_list
 #define drk_user_gen (*mod_imp_rec_gen)
+#if DRK_CARD
 #define drk_rings mod_imp_rings                  /* (host 7: 0, no card) */
 #define drk_cpad mod_imp_cpad                    /* (host 7: card kits' heads, 0 no card) */
+#else                                            /* (a build without the card: none, so its code folds away) */
+#define drk_rings ((mod_rings_v3 *)0)
+#define drk_cpad ((const mod_cpad_v3 *)0)
+#endif
 #define DRK_XIP(off) (mod_imp_rec_base + (off))
 #else
 #define drk_user rec_tab
