@@ -343,6 +343,7 @@ if core; then
     t "M-UPGRADE entry (own loader and pinned boot installer)" ota_test -DOWN_PKG=1 -- "$OUT/ota_test" build/melodee.fwsc web/m-bootloader/fm1-uboot.fwsc
     t "installer crash report (read only)" installer_report_test
     t "update loader: other app -> this build" ldr_test -- old_to_new
+    t "SMK-37 flash map: allow-lists never reach the head, BTIF/USRTRIM, USR, key_mac" smk_flash_test -DBOARD_SMK37=1 -Ifirmware/hal
     run "installer CLI (fm1_install.py) against a simulated FM-1" "$PY" tests/install_test.py
     run "ROM USB recovery: backup, protected regions, interrupted writes and transport failures" "$PY" tests/recovery_test.py
     run "recovery diagnostics: legacy and boot-protected retained RAM" "$PY" tests/retained_ram_test.py
