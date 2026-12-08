@@ -1,0 +1,116 @@
+# smk37-port.yaml: every decision for one SMK-37 port, in one place.
+# Filled from the owner's answers (fm1-to-smk37 AGENTS.md, step 0). Change this file first, then the code.
+
+firmware:
+  name: Melodee
+  upstream: https://github.com/keremimo/melodee
+  base: 73b54d4             # next, after Melodee 1.6.1
+  family: felucca           # Felucca 1.0 fork (README: "Melodee 0.10 is built on Felucca 1.0")
+  board_layer: felucca      # genkigenki/Felucca smk37 (on 1.6); older-fork path, docs/03 section 2,
+                            # rainbow-smk37 / ghoulbox-smk37 as worked examples
+  lost_on_smk:
+    - TRS MIDI IN (PH8 is a matrix row): no clock / Song Position following over TRS; USB and BLE remain
+  priorities:
+    - song mode and timed punch FX
+    - playing the 4 synth parts
+    - step sequencer / patterns
+    - MIDI tracks, clock, USB / Bluetooth MIDI
+    - modifying sounds and saving new sounds
+
+delivery:
+  mode: upstream            # PR to keremimo/melodee
+  pr: ""
+  fork: ""                  # <owner>/melodee, branch melodee-smk37 (owner creates; agent never pushes without OK)
+  package: melodee-smk37.fwsc, melodee-smk37-elite.fwsc, melodee-smk37-mke.fwsc
+  usb_name: Melodee         # kept; BLE name also "Melodee"
+  data_family: MELODEE      # own family (7 letters: 16-byte tag, no NUL)
+  copyright: "Glenn Thomas Davis (glennonymous)"
+
+models:
+  - pro                     # also Starrykey 37 Play
+  - elite                   # the owner's unit
+  - mke
+
+keys:
+  middle: fm1
+  outer: extend             # more notes; on a drum part they play drums
+  outer_drums: {}
+  velocity: factory         # plus KEY VELOCITY in Melodee's settings menu (DYNAMIC default, SOFT/HARD, FIXED 64/100/127)
+
+pads:
+  pattern: steps
+  order: reading            # pads 1-8 top row (hw 0..7), 9-16 bottom (hw 8..15)
+  colours: screen
+  idle: dark
+  playhead: bright
+  picker:
+    enabled: false
+  velocity: true
+  notes: "LEDs show what the FM-1 key LEDs showed, in Melodee's screen colours"
+
+faders:
+  pattern: banks
+  takeover: soft
+  bank_button: FADER BANK
+  banks:
+    A: [part 1 level, part 2 level, part 3 level, part 4 level]
+    B: [part 1 filter cutoff, part 2 filter cutoff, part 3 filter cutoff, part 4 filter cutoff]
+    C: [reverb send, delay send, punch FX amount, master]
+  fixed: []
+  screen: bar
+
+wheels:
+  pitch:
+    target: bend
+    range_semitones: 2      # settable in the settings menu if it fits (docs/06 "Bend range setting")
+    applies_to: selected
+  mod:
+    target: vibrato
+    detail: ""
+  calibration: auto
+
+rules:
+  no_doubles: true
+  doubles_allowed: []
+
+knobs:
+  layout: fm1               # K1 MASTER, K2-K4 the FM-1 encoders in Melodee's order, K5-K8 = KNOB 1-4
+  K1: master
+  K2: select
+  K3: algorithm
+  K4: presets
+  K5: dial 1
+  K6: dial 2
+  K7: dial 3
+  K8: dial 4
+  step: detent
+  pages:
+    KNOB BANK: second page of sound parameters for the selected part on K5-K8
+                            # exact parameters chosen per engine in step 4, shown to the owner first
+
+buttons:
+  map: printed
+  names: firmware
+  extra:
+    KNOB BANK: sound edit page (see knobs.pages)
+    FADER BANK: cycle fader banks A / B / C
+    "<": page back
+    ">": page forward
+
+screen:
+  style: keep
+  colours: Melodee's own part colours, same on pads
+  rules:
+    - group screens by meaning; the knob block at the bottom of the screen
+    - the screen shows what you touch first (value next to the thing, a short hint line)
+    - same colours and same places on screen and panel
+    - no hidden modes; play first, few menus
+    - on-screen "K1".."K4" labels show K5..K8 on the SMK
+
+pedal: sustain              # holds notes on the selected part
+
+modes: {}                   # one UI found in Melodee
+
+open_questions:
+  - fork URL for hosting until merged
+  - which sound parameters go on the KNOB BANK page, per engine (proposal in step 4)
