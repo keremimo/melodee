@@ -205,9 +205,21 @@ class NightlySite(unittest.TestCase):
         elite = package(build / "melodee-smk37-elite-nightly.fwsc", "SMK-37 Elite_900", 6)
         (build / "melodee-smk37-elite-nightly-mods.bin").write_bytes(b"Elite modules")
         mke = package(build / "melodee-smk37-mke-nightly.fwsc", "MKE-P37_900", 7)
+        # the FM-1's m-card build: listed only with its own resource region and synth modules beside it
+        card = package(build / "melodee-card-nightly.fwsc", "FM-1_900", 8)
         publish(self.site, fm1, "next-abcdef0", "b" * 40, "2026-10-15T16:00:00Z")
         fw = self.site / "firmware"
+        self.assertEqual(set(json.loads((fw / "nightly.json").read_text())["models"]), {"SMK-37 Elite", "MKE-P37"})
+        self.assertFalse((fw / "melodee-card-nightly.fwsc").exists())
+        (build / "melodee-card-nightly-res.bin").write_bytes(b"card resources")
+        (build / "melodee-card-nightly-mods.bin").write_bytes(b"card modules")
+        publish(self.site, fm1, "next-abcdef0", "b" * 40, "2026-10-15T16:00:00Z")
         nightly = json.loads((fw / "nightly.json").read_text())
+        self.assertEqual(nightly["models"].pop("FM-1 m-card"),
+                         {"product": "FM-1_900", "pkg": {"dual": "../../firmware/melodee-card-nightly.fwsc"},
+                          "sha256": {"dual": hashlib.sha256(card.read_bytes()).hexdigest()}})
+        self.assertEqual((fw / "melodee-card-nightly-mods.bin").read_bytes(), b"card modules")
+        self.assertEqual((fw / "melodee-card-nightly-res.bin").read_bytes(), b"card resources")
         self.assertEqual(set(nightly["models"]), {"SMK-37 Elite", "MKE-P37"})
         self.assertEqual(nightly["models"]["SMK-37 Elite"],
                          {"product": "SMK-37 Elite_900", "pkg": {"dual": "../../firmware/melodee-smk37-elite-nightly.fwsc"},

@@ -15,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from make_site import MODEL_STEMS, check_package
+from make_site import CARD_KEY, MODEL_STEMS, check_package
 
 
 def gh(*args):
@@ -27,8 +27,13 @@ def model_names(version):
     return [f"{stem}-{version}.fwsc" for stem in MODEL_STEMS.values()]
 
 
+def card_files(version):
+    """the m-card package's own files (make_site.py CARD_KEY): staged with it, or it is not offered"""
+    return [f"{MODEL_STEMS[CARD_KEY]}-{version}-{kind}.bin" for kind in ("res", "mods", "convert")]
+
+
 def verify_release(folder, version):
-    names = [f"melodee-{version}.fwsc"] + [n for n in model_names(version) if (folder / n).is_file()]
+    names = [f"melodee-{version}.fwsc"] + [n for n in model_names(version) + card_files(version) if (folder / n).is_file()]
     sums = {}
     for line in (folder / "SHA256SUMS").read_text().splitlines():
         fields = line.split(maxsplit=1)
@@ -39,7 +44,8 @@ def verify_release(folder, version):
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if sums.get(name) != digest:
             raise ValueError(f"{name}: published checksum does not match")
-        check_package(path)
+        if name.endswith(".fwsc"):
+            check_package(path)
     return names
 
 
@@ -62,6 +68,8 @@ def import_releases(out, repo):
         if not set(names + ["SHA256SUMS"]).issubset(offered):
             continue                         # releases without checksum-verified firmware are not staged
         models = [name for name in models if name in offered]
+        if f"{MODEL_STEMS[CARD_KEY]}-{version}.fwsc" in models:
+            models += [name for name in card_files(version) if name in offered]
         if all((fw / name).is_file() for name in names + models):
             continue
         with tempfile.TemporaryDirectory(prefix="melodee-releases-") as tmp:

@@ -27,7 +27,7 @@ def publish(out, release_dir):
         raise SystemExit(f"Release candidate package failed provenance/checksum checks: {name}")
     # the SMK-37 packages beside it (make_site.py model_packages offers them to their models): each one this
     # release's, as BUILD_INFO and SHA256SUMS name it, or the publish stops
-    smk = info.get("smk_builds", {})
+    smk = {**info.get("smk_builds", {}), **info.get("card_builds", {})}
     for stem in MODEL_STEMS.values():
         path = release_dir / f"{stem}-{version}.fwsc"
         if not path.is_file():

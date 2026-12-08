@@ -15,6 +15,9 @@
                                     (both with their SMK-37 packages beside them, melodee-smk37[-elite|-mke]-nightly.fwsc
                                     and -X.Y.Z-rc.N: "models" in nightly.json and rc.json)
   firmware/<package>-mods.bin       a package's synth modules; an SMK-37 package's only its own (never melodee-mods.bin)
+  firmware/melodee-card-VER.fwsc    the FM-1's m-card build (SD card support) of a release, nightly or candidate, when
+                                    it lies beside the FM-1's package ("models" under "FM-1 m-card"), with its own
+                                    -res.bin, -mods.bin and -convert.bin: the installer's m-card box installs it
   webapp/installer/index.html       index_pkg.html, self-contained (fm1pkg.js, fm1ota.js, metadata inlined)
   webapp/editor/index.html          editor.html (+ fukiai.ttf, FUKIAI-LICENSE.txt)
   webapp/manual/                    web/manual/ on a full publish (the stable manual: HTML and screenshots).
@@ -74,7 +77,7 @@ def installer_libraries():
                     for name in ("fm1pkg.js", "fm1ota.js", "fm1backup.js", "fm1res.js", "fm1mods.js"))
     lib += converter_module()
     for source, exports in (
-        ("progress.js", ["progressModel", "remaining", "afterFailure", "describeDevice", "planFor", "variantFor", "modelOf",
+        ("progress.js", ["progressModel", "remaining", "afterFailure", "describeDevice", "planFor", "variantFor", "cardFor", "modelOf",
                          "MODELS"]),
         ("keepalive.js", ["hold", "busyElsewhere"]),
         ("transfer.js", ["SteadyUpdater"]),
@@ -106,7 +109,12 @@ def check_package(pkg):
 
 
 # The SMK-37 family (SMK37.md): a package per model, named as tools/build.py names them, beside the FM-1's.
-MODEL_STEMS = {"SMK-37 Pro": "melodee-smk37", "SMK-37 Elite": "melodee-smk37-elite", "MKE-P37": "melodee-smk37-mke"}
+# The FM-1's m-card build (SD card support, MELODEE_SD=1: melodee-card*.fwsc) is listed the same way under CARD_KEY:
+# the FM-1's own identity, offered by the installer's m-card box (install/progress.js cardFor), with its own
+# <package>-res.bin, -mods.bin and -convert.bin beside it (its SAMPLER differs from the standard build's).
+CARD_KEY = "FM-1 m-card"
+MODEL_STEMS = {"SMK-37 Pro": "melodee-smk37", "SMK-37 Elite": "melodee-smk37-elite", "MKE-P37": "melodee-smk37-mke",
+               CARD_KEY: "melodee-card"}
 
 
 def model_packages(pkg, product):
@@ -122,8 +130,12 @@ def model_packages(pkg, product):
         if not path.is_file():
             continue
         raw, identity = check_package(path)
-        if identity != model + version:
-            raise SystemExit(f"{path}: identity {identity!r} is not this release's {model} package ({model + version})")
+        want = ("FM-1" if model == CARD_KEY else model) + version
+        if identity != want:
+            raise SystemExit(f"{path}: identity {identity!r} is not this release's {model} package ({want})")
+        if model == CARD_KEY and not all(path.with_name(f"{path.stem}-{k}.bin").is_file() for k in ("res", "mods")):
+            continue                                # (not offered without its own resource region and synth modules
+                                                    # beside it: the installer writes both after an FM-1's firmware)
         found[model] = (path, raw, identity)
     return found
 

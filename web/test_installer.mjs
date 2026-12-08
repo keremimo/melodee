@@ -2,13 +2,13 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 import assert from 'node:assert/strict';
 import {pageDOM,controllerSource,template} from './installer_test_helpers.mjs';
-import {describeDevice,planFor,progressModel,remaining,variantFor,modelOf,MODELS} from './install/progress.js';
+import {describeDevice,planFor,progressModel,remaining,variantFor,cardFor,CARD_KEY,modelOf,MODELS} from './install/progress.js';
 const page=pageDOM(),w=page.window,d=w.document,$=id=>d.getElementById(id);
 const releases=[{version:'1.3.2',product:'new',pkg:{dual:'new-dual'},models:{'SMK-37 Elite':{product:'SMK-37 Elite_x',pkg:{dual:'elite-dual'}}}},{version:'1.2.1',product:'old',pkg:{dual:'old-dual'}}];
 const meta={...releases[0],releases,rc:{version:'1.4.0-rc.1',product:'rc',pkg:{dual:'rc-dual'},models:{'SMK-37 Pro':{product:'SMK-37 Pro_rc',pkg:{dual:'rc-pro'}}}}};
 const pending=[];
 Object.assign(w,{
- meta,describeDevice,planFor,progressModel,remaining,variantFor,modelOf,MODELS,logicalImage:b=>b,productOf:b=>['new','old','rc','SMK-37 Elite_x','SMK-37 Pro_rc'][b[0]],
+ meta,describeDevice,planFor,progressModel,remaining,variantFor,cardFor,modelOf,MODELS,logicalImage:b=>b,productOf:b=>['new','old','rc','SMK-37 Elite_x','SMK-37 Pro_rc'][b[0]],
  fetch:url=>/-(res|mods|convert)\.bin/.test(url)?Promise.resolve({ok:false,status:404}):new Promise(resolve=>pending.push({url,resolve})),
  setupLeaving:()=>({lock(){},applyLang(){}}),hold:async()=>()=>{},busyElsewhere:async()=>false,
 });
@@ -62,6 +62,12 @@ try{
  assert.equal(variantFor(fm,'SMK-37 Elite'),null);          // no package for that model in this version
  assert.equal(variantFor(fm,'MKE-P37'),null);               // an entry under another model's identity is never offered
  assert.equal(variantFor(fm,'constructor'),null);assert.equal(variantFor({product:'FM-1_900',pkg:{dual:'n'}},'SMK-37 Pro'),null);
+ // the FM-1's m-card build: the channel's entry under CARD_KEY, the FM-1's own identity, or none
+ const cd={...fm,models:{...fm.models,[CARD_KEY]:{product:'FM-1_91070',pkg:{dual:'card'},sha256:{dual:'d'}}}};
+ assert.deepEqual(cardFor(cd),{...cd,pkg:{dual:'card'},sha256:{dual:'d'}});assert.equal(cardFor(fm),null);
+ assert.equal(cardFor({...fm,models:{[CARD_KEY]:{product:'FM-1_900',pkg:{dual:'card'}}}}),null);   // another version's
+ assert.equal(cardFor({...fm,models:{[CARD_KEY]:{product:'FM-1_91070'}}}),null);assert.equal(cardFor(null),null);
+ assert.equal(variantFor(cd,'SMK-37 Pro').pkg.dual,'pro');assert.equal(variantFor(cd,CARD_KEY),null);   // never a device's model
  assert.equal(modelOf({model:'ota-SMK-37 Pro'}),'SMK-37 Pro');assert.equal(modelOf({model:'FM-1'}),'FM-1');assert.equal(modelOf(null),'');
  assert.deepEqual(MODELS,['FM-1','SMK-37 Pro','SMK-37 Elite','MKE-P37']);
  // the page: an SMK-37 Elite found -> its package fetched and checked as its own; a version without one keeps the FM-1's

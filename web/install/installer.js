@@ -13,7 +13,7 @@
 import { productOf, logicalImage } from "../fm1pkg.js";
 import { SteadyUpdater } from "./transfer.js";
 import { hold, busyElsewhere } from "./keepalive.js";
-import { describeDevice, planFor, progressModel, remaining, afterFailure, variantFor, modelOf, MODELS } from "./progress.js";
+import { describeDevice, planFor, progressModel, remaining, afterFailure, variantFor, cardFor, modelOf, MODELS } from "./progress.js";
 import { MELODEE_LOADER, STOCK_LOADER, melodeeLoader } from "../fm1ota.js";
 import { BackupConnection } from "../fm1backup.js";
 import { installResources, resHeader, resStatus, RES_COMMAND } from "../fm1res.js";
@@ -396,7 +396,18 @@ const channelPicked = () => {
    device is then refused (describeDevice: "model"); the model is kept, so choosing another build (the pre-release,
    the nightly) that has its package turns to it. */
 let wantModel = "FM-1";
-const selection = () => { const chosen = channelPicked(); return variantFor(chosen, wantModel) || chosen; };
+/* An FM-1 with the m-card board (SD card) takes the build's m-card package when its box is ticked (progress.js
+   cardFor); the box shows only for an FM-1 and a build that has one, and is cleared with it. */
+const cardOffered = () => wantModel === "FM-1" && !!cardFor(channelPicked());
+function cardOption() {
+  const on = cardOffered();
+  $("card-option").hidden = !on;
+  if (!on) $("build-card").checked = false;
+}
+const selection = () => {
+  const chosen = channelPicked();
+  return (cardOffered() && $("build-card").checked && cardFor(chosen)) || variantFor(chosen, wantModel) || chosen;
+};
 /* where else a model the chosen build has no package for finds one: the latest stable release, the pre-release, the
    nightly (the text that says so, planNoPkg* ), or nowhere on this page (planNoPkg) */
 function otherBuildFor(model) {
@@ -496,6 +507,7 @@ function releaseOptions() {
 }
 async function loadRelease() {
   if (st.running) return;
+  cardOption();
   const epoch = ++buildEpoch, chosen = selection();
   if (DEMO) return demoRelease(chosen);
   st.image = null;st.boot = null;
@@ -525,6 +537,7 @@ async function loadRelease() {
   if(epoch === buildEpoch) applyLang();
 }
 buildIds.forEach(k => $("build-" + k).addEventListener("change",loadRelease));
+$("build-card").addEventListener("change",loadRelease);
 $("release").addEventListener("change",() => {if(st.running)return;$("build-dual").checked=true;loadRelease();});
 
 /* the demo: a simulated FM-1 (fakefm1.js) and small images of its own; nothing is fetched or written */
@@ -696,6 +709,7 @@ function render() {
   $("st-install").dataset.state = dev && plan ? "active" : "todo";
   $("release").disabled = $("mboot").disabled = st.running || finding;
   buildIds.forEach(k => { $("build-" + k).disabled = st.running || finding; });
+  $("build-card").disabled = st.running || finding;
   leaving?.lock(st.running || finding);
   /* an unfinished install: kept from an earlier visit, or the FM-1 itself in update mode */
   let pending = false;
@@ -1195,8 +1209,8 @@ const leaving = setupLeaving({
   setBusy:on=>{st.running=on;render();},log
 });
 const releaseText = {
- en:{releaseTitle:"Stable version",dual:"Standard",advancedTitle:"Advanced installs (pre-release · Nightly)",rcTitle:"Pre-release","rc-dual":"Pre-release",rcWhy:"A test build of the next release.",nightlyTitle:"Nightly","nightly-dual":"Nightly",nightlyWhy:"The current development build. Back up before updating."},
- ja:{releaseTitle:"安定版のバージョン",dual:"標準",advancedTitle:"詳細（プレリリース・Nightly）",rcTitle:"プレリリース","rc-dual":"プレリリース",rcWhy:"次のリリースのテスト版です。",nightlyTitle:"Nightly","nightly-dual":"Nightly",nightlyWhy:"現在の開発版です。先にバックアップしてください。"}
+ en:{releaseTitle:"Stable version",dual:"Standard",advancedTitle:"Advanced installs (pre-release · Nightly)",rcTitle:"Pre-release","rc-dual":"Pre-release",rcWhy:"A test build of the next release.",nightlyTitle:"Nightly","nightly-dual":"Nightly",nightlyWhy:"The current development build. Back up before updating.",card:"My FM-1 has the m-card (SD card) board",cardWhy:"Installs the build with SD card support. Leave it off without the board."},
+ ja:{releaseTitle:"安定版のバージョン",dual:"標準",advancedTitle:"詳細（プレリリース・Nightly）",rcTitle:"プレリリース","rc-dual":"プレリリース",rcWhy:"次のリリースのテスト版です。",nightlyTitle:"Nightly","nightly-dual":"Nightly",nightlyWhy:"現在の開発版です。先にバックアップしてください。",card:"FM-1 に m-card（SD カード）ボードを付けている",cardWhy:"SD カード対応のビルドを入れます。ボードがなければオフのままに。"}
 };
 /* ---- start ---- */
 (async () => {

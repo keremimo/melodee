@@ -25,9 +25,15 @@ def verify(site, build):
                 raise ValueError("deployed nightly source commit differs")
             if set(metadata["pkg"]) != {"dual"}:
                 raise ValueError("deployed nightly must offer dual-core firmware only")
-            name = "melodee-nightly.fwsc"
-            if hashlib.sha256(fetch(name)).digest() != hashlib.sha256((build / name).read_bytes()).digest():
-                raise ValueError(name + ": deployed checksum differs")
+            names = ["melodee-nightly.fwsc"]
+            card = build / "melodee-card-nightly.fwsc"      # the m-card build, when this nightly made one
+            if card.is_file():
+                if "FM-1 m-card" not in metadata.get("models", {}):
+                    raise ValueError("deployed nightly does not offer the m-card package")
+                names += [card.name] + [f"melodee-card-nightly-{kind}.bin" for kind in ("res", "mods")]
+            for name in names:
+                if hashlib.sha256(fetch(name)).digest() != hashlib.sha256((build / name).read_bytes()).digest():
+                    raise ValueError(name + ": deployed checksum differs")
             print("Live nightly source and package checksum verified: " + commit)
             return
         except (OSError, ValueError, KeyError) as error:

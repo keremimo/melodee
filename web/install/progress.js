@@ -106,6 +106,15 @@ export function variantFor(chosen, model) {
   return { ...chosen, product: v.product, pkg: v.pkg, sha256: v.sha256 };
 }
 
+// The m-card build of a channel's FM-1 package (the SD card board's support, a build of its own: make_site.py lists it
+// under models as CARD_KEY, the FM-1's identity), or null: that version has none.
+export const CARD_KEY = "FM-1 m-card";
+export function cardFor(chosen) {
+  const v = chosen && chosen.models && Object.prototype.hasOwnProperty.call(chosen.models, CARD_KEY) ? chosen.models[CARD_KEY] : null;
+  if (!v || !v.pkg || !v.pkg.dual || !chosen.product || v.product !== chosen.product) return null;
+  return { ...chosen, product: v.product, pkg: v.pkg, sha256: v.sha256 };
+}
+
 // what pressing Install does for a device: { firmware, resume, boot } or null (nothing to do)
 export function planFor(kind, wantBoot) {
   if (kind === "loader") return { firmware: true, resume: true, boot: wantBoot };
