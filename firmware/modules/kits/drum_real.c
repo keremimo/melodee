@@ -530,41 +530,200 @@ static inline __attribute__((always_inline)) int32_t drk_next(drk_ch_t *restrict
     return s;
 }
 
-/* the channel's stream at its pitch, one block into x; 0 once a one-shot has ended */
-static __attribute__((noinline)) int drk_run(drk_ch_t *restrict c, int32_t *x, uint32_t n)
+/* ---- a block of the stream: decoded a run at a time, then resampled. drk_next a sample at a time kept the predictor,
+ * the bits and the last four samples in the channel (some 28 loads and stores a sample, ~125 instructions with the
+ * Hermite: ~100 us a channel of every 2.9 ms half, 2026-12-08); here a slice's run is decoded with its state in
+ * registers into a block's buffer and the buffer is read at the pitch: the same samples, to the bit ---- */
+#define DRK_ZN 32u                               /* samples decoded for one pass of the resampler */
+/* the next slice in hand (drk_next's own step): 0, or 1 the stream is dry */
+static inline __attribute__((always_inline)) int drk_slice(drk_ch_t *restrict c)
+{
+    if (c->dry || (c->src == c->end && drk_more(c))) {   /* (a card's ring empty: the last sample held) */
+        c->dry = 1;
+        return 1;
+    }
+    uint32_t hi = c->src[0], lo = c->src[1], b = (hi >> 30) + 1u;
+    c->src += 2;
+    c->bits = (uint8_t)b;
+    c->nleft = DRK_NS[b - 1u];
+    c->sc = DRK_SF[(hi >> 26) & 15u];
+    c->lv = DRK_LV[b - 1u];
+    c->hi = (hi << 6) | (lo >> 26);
+    c->lo = lo << 6;
+    return 0;
+}
+/* m samples of the slice in hand into o (0 < m <= nleft): drk_next's, step for step */
+static inline __attribute__((always_inline)) void drk_dec(drk_ch_t *restrict c, int32_t *restrict o, uint32_t m)
+{
+    uint32_t hi = c->hi, lo = c->lo;
+    const uint32_t b = c->bits, sh = 32u - b;
+    const int8_t *lv = c->lv;
+    const int32_t sc = c->sc;
+    int32_t h0 = c->h[0], h1 = c->h[1], h2 = c->h[2], h3 = c->h[3];
+    int32_t w0 = c->w[0], w1 = c->w[1], w2 = c->w[2], w3 = c->w[3];
+    c->nleft = (uint8_t)(c->nleft - m);
+    do {
+        int32_t r = (lv[hi >> sh] * sc) >> 2;
+        hi = (hi << b) | (lo >> sh);
+        lo <<= b;
+        uint32_t pr = (uint32_t)h0 * (uint32_t)w0 + (uint32_t)h1 * (uint32_t)w1 + (uint32_t)h2 * (uint32_t)w2 +
+                      (uint32_t)h3 * (uint32_t)w3;
+        int32_t s = ((int32_t)pr >> 13) + r, d = r >> 4;
+        s = s < -32768 ? -32768 : s > 32767 ? 32767 : s;
+        w0 += (d ^ (h0 >> 31)) - (h0 >> 31);
+        w1 += (d ^ (h1 >> 31)) - (h1 >> 31);
+        w2 += (d ^ (h2 >> 31)) - (h2 >> 31);
+        w3 += (d ^ (h3 >> 31)) - (h3 >> 31);
+        h0 = h1;
+        h1 = h2;
+        h2 = h3;
+        h3 = s;
+        *o++ = s;
+    } while (--m);
+    c->hi = hi;
+    c->lo = lo;
+    c->h[0] = h0, c->h[1] = h1, c->h[2] = h2, c->h[3] = h3;
+    c->w[0] = w0, c->w[1] = w1, c->w[2] = w2, c->w[3] = w3;
+}
+/* the stream's next m samples into o (the take holds them: idx + m <= n; the caller counts idx) */
+static inline __attribute__((always_inline)) void drk_take(drk_ch_t *restrict c, int32_t *restrict o, uint32_t m)
+{
+    while (m) {
+        if (!c->nleft && drk_slice(c)) {
+            int32_t v = c->h[3];
+            do
+                *o++ = v;
+            while (--m);
+            return;
+        }
+        uint32_t k = m < c->nleft ? m : c->nleft;
+        drk_dec(c, o, k);
+        o += k;
+        m -= k;
+    }
+}
+static int drk_loop(drk_ch_t *restrict c);
+/* the channel's next k samples into o, o[-1] the one before them: a pad's take (its tail looped, silence past a
+ * one-shot's end), or (key) a PAD3 take's (its sustain loop while held, the seam's step eased out) */
+static inline __attribute__((always_inline)) void drk_fill(drk_ch_t *restrict c, int32_t *restrict o, uint32_t k,
+                                                           int key, int held)
 {
     const drk_pad_t *s = c->s;
-    uint32_t ph = c->ph, inc = c->inc;
-    int live = c->idx < c->n + 4u;
-    for (uint32_t i = 0; i < n; i++) {
-        ph += inc;
-        while (ph >= 65536u) {
-            int32_t v = 0;
-            ph -= 65536u;
-            if (c->idx >= c->n && s->loop_at) {       /* the tail again: the predictor as it stood there */
-                const int32_t *st = s->loop;
-                for (uint32_t k = 0; k < 4u; k++) {
-                    c->h[k] = st[k];
-                    c->w[k] = st[4u + k];
-                }
-                drk_seek(c, DRK_FIRST + s->loop_slice);
-                c->nleft = 0;
-                c->idx = s->loop_at;
+    while (k) {
+        uint32_t r = k;
+        if (key) {
+            if (c->lmode && held) {
+                if (c->idx >= c->lend && !drk_loop(c))
+                    c->lmode = 0;                /* (no way back to the loop: the take plays on) */
+                if (c->lmode)
+                    r = c->idx >= c->lend ? 1u : c->lend - c->idx < r ? c->lend - c->idx : r;
             }
-            if (c->idx < c->n)
-                v = drk_next(c);
-            c->idx++;
-            c->z[0] = c->z[1];
-            c->z[1] = c->z[2];
-            c->z[2] = c->z[3];
-            c->z[3] = v;
+        } else if (c->idx >= c->n && s->loop_at) {   /* the tail again: the predictor as it stood there */
+            const int32_t *st = s->loop;
+            for (uint32_t j = 0; j < 4u; j++) {
+                c->h[j] = st[j];
+                c->w[j] = st[4u + j];
+            }
+            drk_seek(c, DRK_FIRST + s->loop_slice);
+            c->nleft = 0;
+            c->idx = s->loop_at;
+            if (c->idx >= c->n)
+                r = 1;
         }
-        int32_t f = (int32_t)(ph >> 5), a = c->z[0], b = c->z[1], e = c->z[2], d = c->z[3];
-        int32_t c1 = (e - a) >> 1, c2 = a - ((5 * b) >> 1) + 2 * e - (d >> 1), c3 = ((d - a) >> 1) + ((3 * (b - e)) >> 1);
-        x[i] = ((((((c3 * f) >> 11) + c2) * f >> 11) + c1) * f >> 11) + b;
+        if (c->idx >= c->n) {
+            for (uint32_t j = 0; j < r; j++)
+                o[j] = 0;
+        } else {
+            if (r > c->n - c->idx)
+                r = c->n - c->idx;
+            drk_take(c, o, r);
+            if (key && (c->seamp || c->seam))    /* the seam's step, eased out */
+                for (uint32_t j = 0; j < r; j++) {
+                    int32_t v = o[j];
+                    if (c->seamp) {
+                        c->seamp = 0;
+                        c->seam = (o[(int32_t)j - 1] - v) * 256;
+                    }
+                    if (c->seam) {
+                        v += c->seam >> 8;
+                        c->seam -= c->seam >> 6;
+                        if (c->seam > -256 && c->seam < 256)
+                            c->seam = 0;
+                    }
+                    o[j] = v;
+                }
+        }
+        c->idx += r;
+        o += r;
+        k -= r;
     }
+}
+/* between z[1] and z[2] at f (Q11) */
+static inline __attribute__((always_inline)) int32_t drk_herm(const int32_t *z, int32_t f)
+{
+    int32_t a = z[0], b = z[1], e = z[2], d = z[3];
+    int32_t c1 = (e - a) >> 1, c2 = a - ((5 * b) >> 1) + 2 * e - (d >> 1), c3 = ((d - a) >> 1) + ((3 * (b - e)) >> 1);
+    return ((((((c3 * f) >> 11) + c2) * f >> 11) + c1) * f >> 11) + b;
+}
+/* the channel's stream at its pitch, one block into x (key: a PAD3 take's, drk_fill) */
+static __attribute__((noinline)) void drk_block(drk_ch_t *restrict c, int32_t *x, uint32_t n, int key, int held)
+{
+    int32_t z[4u + DRK_ZN];
+    uint32_t ph = c->ph;
+    const uint32_t inc = c->inc;
+    z[0] = c->z[0], z[1] = c->z[1], z[2] = c->z[2], z[3] = c->z[3];
+    while (n) {
+        uint32_t m = n, need = (uint32_t)(((uint64_t)m * inc + ph) >> 16), k;
+        if (need > DRK_ZN) {                     /* (pitched up: as many outputs as the buffer's samples make; over
+                                                  * DRK_ZN samples an output: one, decoded through, the last four kept) */
+            m = (DRK_ZN << 16) / inc;
+            if (!m)
+                m = 1;
+            need = (uint32_t)(((uint64_t)m * inc + ph) >> 16);
+        }
+        for (;;) {
+            k = need < DRK_ZN ? need : DRK_ZN;
+            if (k)
+                drk_fill(c, z + 4, k, key, held);
+            if (need == k)
+                break;
+            for (uint32_t j = 0; j < 4u; j++)
+                z[j] = z[k + j];
+            need -= k;
+        }
+        if (!(inc & 0xFFFFu) && ph < 32u && inc <= DRK_ZN << 16) {   /* (whole samples a sample: the Hermite at 0 is z[1]) */
+            const int32_t *q = z + 1;
+            uint32_t st = inc >> 16;
+            for (uint32_t i = 0; i < m; i++) {
+                q += st;
+                x[i] = *q;
+            }
+        } else if (inc > DRK_ZN << 16) {         /* (m 1: between the last four) */
+            ph = (ph + inc) & 0xFFFFu;
+            x[0] = drk_herm(z + k, (int32_t)(ph >> 5));
+        } else {
+            const int32_t *q = z;
+            for (uint32_t i = 0; i < m; i++) {
+                ph += inc;
+                q += ph >> 16;
+                ph &= 0xFFFFu;
+                x[i] = drk_herm(q, (int32_t)(ph >> 5));
+            }
+        }
+        for (uint32_t j = 0; j < 4u; j++)
+            z[j] = z[k + j];
+        x += m;
+        n -= m;
+    }
+    c->z[0] = z[0], c->z[1] = z[1], c->z[2] = z[2], c->z[3] = z[3];
     c->ph = ph;
-    return live || s->loop_at;
+}
+/* a pad's take at its pitch, one block into x; 0 once a one-shot has ended */
+static inline int drk_run(drk_ch_t *restrict c, int32_t *x, uint32_t n)
+{
+    int live = c->idx < c->n + 4u;
+    drk_block(c, x, n, 0, 0);
+    return live || c->s->loop_at;
 }
 
 /* a PAD3 take's sustain loop again: the predictor as it stood at the loop's start, the stream there (a card pad's: in
@@ -612,41 +771,10 @@ static int drk_loop(drk_ch_t *restrict c)
     return 1;
 }
 /* a PAD3 take (its trim's end, its sustain loop while held) at its pitch, one block into x; 0 once it has ended */
-static __attribute__((noinline)) int drk_krun(drk_ch_t *restrict c, int32_t *x, uint32_t n, int held)
+static inline int drk_krun(drk_ch_t *restrict c, int32_t *x, uint32_t n, int held)
 {
-    uint32_t ph = c->ph, inc = c->inc;
     int live = c->idx < c->n + 4u;
-    for (uint32_t i = 0; i < n; i++) {
-        ph += inc;
-        while (ph >= 65536u) {
-            int32_t v = 0;
-            ph -= 65536u;
-            if (c->lmode && held && c->idx >= c->lend && !drk_loop(c))
-                c->lmode = 0;                    /* (no way back to the loop: the take plays on) */
-            if (c->idx < c->n) {
-                v = drk_next(c);
-                if (c->seamp) {                  /* the seam's step, eased out */
-                    c->seamp = 0;
-                    c->seam = (c->z[3] - v) * 256;
-                }
-                if (c->seam) {
-                    v += c->seam >> 8;
-                    c->seam -= c->seam >> 6;
-                    if (c->seam > -256 && c->seam < 256)
-                        c->seam = 0;
-                }
-            }
-            c->idx++;
-            c->z[0] = c->z[1];
-            c->z[1] = c->z[2];
-            c->z[2] = c->z[3];
-            c->z[3] = v;
-        }
-        int32_t f = (int32_t)(ph >> 5), a = c->z[0], b = c->z[1], e = c->z[2], d = c->z[3];
-        int32_t c1 = (e - a) >> 1, c2 = a - ((5 * b) >> 1) + 2 * e - (d >> 1), c3 = ((d - a) >> 1) + ((3 * (b - e)) >> 1);
-        x[i] = ((((((c3 * f) >> 11) + c2) * f >> 11) + c1) * f >> 11) + b;
-    }
-    c->ph = ph;
+    drk_block(c, x, n, 1, held);
     return live || (c->lmode && held);
 }
 
@@ -772,11 +900,18 @@ static __attribute__((noinline)) void drk_mix(drk_part_t *K, uint32_t k0, uint32
             }
             a0 = c->a < 0 ? a1 : c->a;
             c->a = a1;
-            for (uint32_t i = 0; i < n; i++) {
-                s = (int32_t)(((int64_t)x[i] * (a0 + (((a1 - a0) * (int32_t)i) >> CTL_LOG2)) * c->tg) >> 25);
-                if (c->fade)
-                    s = c->fade > (int32_t)i ? drk_fade(s, c->fade - (int32_t)i, c->flen) : 0;
-                y[i] += s;
+            const int32_t tg = c->tg, da = a1 - a0, fade = c->fade, flen = c->flen;
+            if (!fade) {
+                for (uint32_t i = 0; i < n; i++) {
+                    s = (int32_t)(((int64_t)x[i] * (a0 + ((da * (int32_t)i) >> CTL_LOG2)) * tg) >> 25);
+                    y[i] += s;
+                }
+            } else {
+                for (uint32_t i = 0; i < n; i++) {
+                    s = (int32_t)(((int64_t)x[i] * (a0 + ((da * (int32_t)i) >> CTL_LOG2)) * tg) >> 25);
+                    s = fade > (int32_t)i ? drk_fade(s, fade - (int32_t)i, flen) : 0;
+                    y[i] += s;
+                }
             }
             c->t += n;
             if (c->left > 0 && (c->left -= (int32_t)n) <= 0 && !c->fade)
