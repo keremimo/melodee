@@ -141,7 +141,7 @@ def relocate(ir, roots, required_root="fm1_alnk0_irq", low=()):   # fm1-base (pl
         body = []
         for line in match[5].splitlines():
             call = CALL.search(line)
-            intrinsic = re.search(r'call void @llvm\.(memcpy|memset)\.p0i8(?:\.p0i8)?\.i32\(', line)
+            intrinsic = re.search(r'call void @llvm\.(memcpy|memset)\.p0i8(?:\.p0i8)?\.i(?:32|64)\(', line)
             if intrinsic:
                 target = intrinsic[1]
                 if target in functions and bool(sections[name]) != bool(sections[target]):
@@ -153,6 +153,13 @@ def relocate(ir, roots, required_root="fm1_alnk0_irq", low=()):   # fm1-base (pl
                     local = f'%audio_far_{len(body)}'
                     body.append(f'  {local} = load volatile {typ}*, {typ}** @__audio_far_{target}, align 4')
                     args = args[:3]
+                    if args[2].startswith('i64 '):   # (a 64-bit length, as the optimizer writes some fills: libc's is 32)
+                        size = args[2].removeprefix('i64 ')
+                        if size.startswith('%'):
+                            narrow = f'%audio_size_{len(body)}'
+                            body.append(f'  {narrow} = trunc i64 {size} to i32')
+                            size = narrow
+                        args[2] = 'i32 ' + size
                     if target == 'memset':
                         value = args[1].removeprefix('i8 ')
                         if value.startswith('%'):
