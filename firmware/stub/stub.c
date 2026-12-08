@@ -25,6 +25,13 @@
  * the settings, any flash data, the app's .noinit. */
 #include <stdint.h>
 
+#if defined(BOARD_SMK37) && BOARD_SMK37
+/* The FM-1 stub below drives the FM-1 panel: PA9, PA10, PH6 and PH9 as outputs, PA2 low. On the SMK-37 PA9, PH6 and
+ * PH9 are key-matrix rows, PA2 a matrix row and PA10 an ADC mux input: never outputs there. No SMK package may carry
+ * this stub; the SMK variant replaces this line. */
+#error "boot stub: no SMK-37 variant yet"
+#endif
+
 #define R32(a) (*(volatile uint32_t *)(a))
 #define SHW_TICKS_PER_US 24u
 
