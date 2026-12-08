@@ -48,7 +48,15 @@
 #define STUB_MARK_LEN 20u
 #define STUB_MARK_MAGIC 0x4D425243u      /* "CRBM" */
 #define STUB_MARK_FORMAT 1u
+#if defined(BOARD_SMK37) && BOARD_SMK37
+#define STUB_LDR_OFF 0xBB000u            /* SMK-37: the staged loader (ota.c OTA_AREA, OTA_AREA_LEN, the SMK's) */
+#ifndef SMK_MODEL
+#define SMK_MODEL "SMK-37 Pro"           /* (hal/fm1_cc.h; build.py -DSMK_MODEL for the Elite and the MKE-P37) */
+#endif
+#define STUB_PARM_ID "ota-" SMK_MODEL "_016"   /* ota.c OTA_PARM_ID: the stock SMK app's record name */
+#else
 #define STUB_LDR_OFF 0xE0000u            /* the staged loader (ota.c OTA_AREA, OTA_AREA_LEN) */
+#endif
 #define STUB_LDR_LEN 0x5000u
 #define STUB_PARM_LEN 112u               /* the UPDATA_PARM record (hal/fm1_sys.h FM1_UPDATA_PARM_LEN) */
 
@@ -189,14 +197,20 @@ static uint32_t stub_loader_check(const uint8_t *ld)
 /* the UPDATA_PARM record, byte for byte ota.c ota_session's */
 static void stub_record(uint8_t *parm)
 {
+#if defined(BOARD_SMK37) && BOARD_SMK37
+    static const char ID[] = STUB_PARM_ID;           /* 18 B (Pro), 20 B (Elite): zero up to +0x27 */
+#define STUB_ID_N (sizeof ID - 1u)
+#else
     static const char ID[12] = {'o', 't', 'a', '-', 'F', 'M', '-', '1', '_', '0', '1', '5'};
+#define STUB_ID_N 12u
+#endif
     uint32_t i;
     for (i = 0; i < STUB_PARM_LEN; i++)
         parm[i] = 0;
     stub_wr16(parm + 2, 0x5A0Du);
     stub_wr16(parm + 4, 0x5A01u);
     stub_wr16(parm + 6, 0x5441u);
-    for (i = 0; i < 12u; i++)
+    for (i = 0; i < STUB_ID_N; i++)
         parm[8 + i] = (uint8_t)ID[i];
     stub_wr16(parm + 72, STUB_LDR_OFF & 0xFFFFu);
     stub_wr16(parm + 74, STUB_LDR_OFF >> 16);

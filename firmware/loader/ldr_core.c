@@ -41,15 +41,34 @@
  *   ldr_progress(done, total)
  * plus the ota.c hooks (frames, time, idle). */
 #define LDR_APP_LO 0x4000u
+#if BOARD_SMK37
+/* SMK-37: the app area up to the stock PRCT end; records only in the VM, so the record drop can never erase BTIF /
+ * USRTRIM (0xC0000..0xC1FFF, the key calibration) or anything above */
+#define LDR_APP_HI 0x9D000u
+#define LDR_REC_LO 0x9D000u
+#define LDR_REC_HI 0xC0000u
+#else
 #define LDR_APP_HI 0x93000u
 #define LDR_REC_LO 0x93000u                     /* update records live above the app ... */
 #define LDR_REC_HI 0xFC000u                     /* ... and below Melodee's globals */
+#endif
 #define LDR_STUB_SEC 0x4000u                    /* the directory and the boot stub */
 #define LDR_MARK_SEC 0x91000u                   /* stub_core.h STUB_MARK_SEC, STUB_MARK_OFF */
 #define LDR_MARK_OFF 0x91FE0u
 #define LDR_RES_TYPE 101u                       /* the package's res.bin (tools/fm1pkg_make.py RES_TYPE) */
+#if BOARD_SMK37
+#define LDR_RES_LO 0xAB000u                     /* the resource region (firmware/src/res.c RES_BASE, SMK ...) */
+#define LDR_RES_HI 0xBB000u                     /* ... to the staged loader */
+/* this board's own calibration record (USRTRIM, fm1-to-smk37 docs/01-hardware.md 2.1): every SMK-37 that has run
+ * the stock firmware carries it; on an FM-1 the address is Melodee's store. Read only, never written */
+#define LDR_TRIM_OFF 0xC1224u
+_Static_assert(LDR_APP_HI <= LDR_REC_LO && LDR_REC_HI <= 0xC0000u && LDR_APP_LO >= 0x4000u &&
+               LDR_RES_LO >= LDR_REC_LO && LDR_RES_HI <= LDR_REC_HI,
+               "SMK loader windows must stay below BTIF / USRTRIM and above the head");
+#else
 #define LDR_RES_LO 0xCB000u                     /* the resource region (firmware/src/res.c RES_BASE ...) */
 #define LDR_RES_HI 0xE0000u                     /* ... to the staged loader */
+#endif
 #define LDR_RES_MAGIC 0x3153524Du               /* res.c RES_MAGIC "MRS1": its commit record */
 #define LDR_ST_MAGIC 0x554C4546u                /* storage.c ST_MAGIC "FELU": a storage commit record */
 
@@ -250,6 +269,12 @@ static int ldr_session(void)
     static uint8_t hdr[0x400], sec[0x1000], cur[0x1000];
     uint32_t i, fl_off, fl_size, ota_off, ota_len, key, s, done = 0, open = 0, stub, res_off = 0, res_size = 0;
     int rc, mark;
+#if BOARD_SMK37
+    /* 0. SMK-37 only: this must be an SMK-37. An FM-1 running Melodee stages any package's loader; this one would
+     * write the SMK's layout over the FM-1's store. Its calibration marker, read only, before anything is erased */
+    if (ldr_fread(LDR_TRIM_OFF, sec, 8) || !ota_memeq(sec, (const uint8_t *)"trimdat", 8))
+        return -50;
+#endif
     /* 1. UFW header + entry list (ota.c), which leaves the entries decrypted */
     if ((rc = ota_ufw(hdr, &fl_off, &fl_size, &ota_off, &ota_len)) != 0)
         return rc;

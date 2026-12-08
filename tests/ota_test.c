@@ -12,11 +12,28 @@
 #include <string.h>
 #include "../firmware/src/scratch.h"
 
+#if BOARD_SMK37                          /* -DBOARD_SMK37=1: the SMK-37 build of ota.c */
+#if T_MODEL == 1                         /* -DT_MODEL=1 / 2: the MODEL=elite / mke build */
+#define SMK_MODEL "SMK-37 Elite"
+#elif T_MODEL == 2
+#define SMK_MODEL "MKE-P37"
+#else
+#define SMK_MODEL "SMK-37 Pro"
+#endif
+#define MELODEE_ID SMK_MODEL "_900"
+#define T_AREA 0xBB000u
+#define T_PARM_ID "ota-" SMK_MODEL "_016"
+#else
 #define MELODEE_ID "FM-1_900"
+#define T_AREA 0xE0000u
+#define T_PARM_ID "ota-FM-1_015"
+#endif
+#define T_AREA_HI (T_AREA + 0x5000u)
 #define MELODEE_OTA_DRYRUN 0
 
 static uint8_t nor[0x100000];
 static uint8_t *logical;
+static uint8_t stub_parm[112];                 /* stub_core.h stub_record, against the app's record */
 static size_t logical_len;
 static uint8_t rx[1024];                 /* one pending host frame (7-bit bytes) */
 static uint32_t rx_len, rx_full;
@@ -116,7 +133,7 @@ static uint32_t ota_now_ms(void) { return now_ms; }
 static void ota_idle(void) { now_ms += 1; }
 static int ota_erase(uint32_t off)
 {
-    if (off < 0xE0000u || off >= 0xE5000u || (off & 0xFFFu)) { bad_erase++; return -8; }
+    if (off < T_AREA || off >= T_AREA_HI || (off & 0xFFFu)) { bad_erase++; return -8; }
     if(testing_cleanup && !maintenance_active)maintenance_bad++;
     if(cleanup_fail_after==0)return -8;
     if(cleanup_fail_after>0)cleanup_fail_after--;
@@ -127,7 +144,7 @@ static int ota_prog(uint32_t off, const void *src, uint32_t n)
 {
     const uint8_t *s = src;
     uint32_t i;
-    if (off < 0xE0000u || off + n > 0xE5000u) { bad_erase++; return -8; }
+    if (off < T_AREA || off + n > T_AREA_HI) { bad_erase++; return -8; }
     for (i = 0; i < n; i++) nor[off + i] &= s[i];
     return 0;
 }
@@ -168,7 +185,7 @@ static int check(const char *what, int ok)
 static int area_erased(void)
 {
     uint32_t i;
-    for (i = 0xE0000; i < 0xE5000; i++) if (nor[i] != 0xFF) return 0;
+    for (i = T_AREA; i < T_AREA_HI; i++) if (nor[i] != 0xFF) return 0;
     return 1;
 }
 
@@ -210,6 +227,24 @@ int main(int argc, char **argv)
                      ota_msg[2] == 0x11 && !memcmp(ota_msg + 6, MELODEE_ID, sizeof MELODEE_ID - 1));
     }
 
+#if BOARD_SMK37
+    {   /* SMK-37: only the SMK's flash.bin (0x9D000) stages; an FM-1 package (0x93000) or an older Melodee's
+         * (0x89000) is refused before anything is erased: its loader would write the FM-1 layout here */
+        static const uint32_t sizes[] = {0x93000u, 0x89000u};
+        static uint8_t snap[sizeof nor];
+        for (uint32_t z = 0; z < 2u; z++) {
+            uint8_t saved[0x400];memcpy(saved,logical,sizeof saved);uint8_t *h=logical;
+            uint8_t header[64];memcpy(header,h,64);ota_jl_enc(header,64);uint32_t count=ota_rd16(header+8);
+            for(uint32_t k=0;k<count;k++){uint8_t *e=h+0x40+k*0x50u;ota_jl_enc(e,0x50);if(ota_rd16(e)==0)ota_wr32(e+12,sizes[z]);ota_jl_enc(e,0x50);}
+            ota_wr16(header+2,ota_crc16(h+0x40,count*0x50u,0));ota_wr16(header,ota_crc16(header+2,62,0));ota_jl_enc(header,64);memcpy(h,header,64);
+            reset_dev();memcpy(snap,nor,sizeof nor);rc=ota_session();
+            bad+=check(z ? "SMK: an older Melodee partition (0x89000): -3, no commit, nothing written"
+                         : "SMK: an FM-1 package (flash.bin 0x93000): -3, no commit, nothing written",
+                       rc==-3 && !committed && !bad_erase && !memcmp(snap,nor,sizeof nor));
+            memcpy(logical,saved,sizeof saved);
+        }
+    }
+#else
     {   /* A valid UFW entry with an older Melodee's smaller flash partition (0x89000). */
         uint8_t saved[0x400];memcpy(saved,logical,sizeof saved);uint8_t *h=logical;
         uint8_t header[64];memcpy(header,h,64);ota_jl_enc(header,64);uint32_t count=ota_rd16(header+8);
@@ -218,6 +253,7 @@ int main(int argc, char **argv)
         reset_dev();rc=ota_session();bad+=check("an older Melodee partition (0x89000) still installs (its own loader)",rc==0&&committed);
         memcpy(logical,saved,sizeof saved);
     }
+#endif
     /* An application-only loader must also work on a different compatible head. */
     reset_dev();
     nor[0x100] ^= 1u;
@@ -231,15 +267,22 @@ int main(int argc, char **argv)
     bad += check("session commits", rc == 0 && committed);
     bad += check("headers + loader + confirm, no head reads", requests >= 10 && requests <= 30);
     {
-        uint8_t *h = nor + 0xE0000, *p = committed_parm;
-        bad += check("staged body == the package's loader", !memcmp(nor + 0xE0020, logical + ota_body_off(), 64));
+        uint8_t *h = nor + T_AREA, *p = committed_parm;
+        uint32_t k, zero = 1;
+        for (k = 8u + sizeof T_PARM_ID - 1u; k < 0x28u; k++)
+            zero &= p[k] == 0;
+        bad += check("staged body == the package's loader", !memcmp(nor + T_AREA + 0x20u, logical + ota_body_off(), 64));
         bad += check("LOADER.BIN head CRC",
                      (h[0] | h[1] << 8) == ota_crc16(h + 2, 30, 0) && !memcmp(h + 16, "LOADER.BIN", 10));
-        bad += check("record at 0xE4F00 == RAM record", !memcmp(nor + 0xE4F00, p, 112));
+        bad += check("record at the staging end - 256 == RAM record", !memcmp(nor + T_AREA_HI - 0x100u, p, 112));
+        bad += check("parm identity " T_PARM_ID ", zero to +0x27",
+                     !memcmp(p + 8, T_PARM_ID, sizeof T_PARM_ID - 1u) && zero);
         bad += check("record CRC / type / magic / ota_addr",
                      (p[0] | p[1] << 8) == ota_crc16(p + 2, 78, 0) && (p[2] | p[3] << 8) == 0x5A0D &&
-                     (p[6] | p[7] << 8) == 0x5441 && ota_rd32(p + 72) == 0xE0000);
-        bad += check("nothing written outside 0xE0000..0xE4FFF", bad_erase == 0);
+                     (p[6] | p[7] << 8) == 0x5441 && ota_rd32(p + 72) == T_AREA);
+        bad += check("stub record == app record (the stub's own update record, stub_core.h)",
+                     (stub_record(stub_parm), !memcmp(stub_parm, p, 112)));
+        bad += check("nothing written outside the staging area", bad_erase == 0);
     }
     /* The streaming app check and the stub's XIP check must agree. Include
      * damage to headers, block metadata, payloads and the unused tail. */
@@ -270,9 +313,9 @@ int main(int argc, char **argv)
     bad += check("boot cleanup erases the area", ota_boot_cleanup() == 1 && area_erased());
     bad += check("cleanup shows progress before every erase",maintenance_begins==1u && maintenance_done==5u && !maintenance_active && !maintenance_failed && !maintenance_bad);
     bad += check("second boot skips writes and maintenance display", ota_boot_cleanup() == 0 && maintenance_begins==1u);
-    nor[0xE3001]=0;
+    nor[T_AREA+0x3001u]=0;
     cleanup_fail_after=2;
-    bad += check("cleanup error stops at its last completed sector",ota_boot_cleanup()<0 && maintenance_failed && maintenance_done==2u && nor[0xE3001]==0);
+    bad += check("cleanup error stops at its last completed sector",ota_boot_cleanup()<0 && maintenance_failed && maintenance_done==2u && nor[T_AREA+0x3001u]==0);
     cleanup_fail_after=-1;
     bad += check("retry finds dirty data even with erased loader headers",ota_boot_cleanup()==1 && area_erased() && maintenance_done==5u && !maintenance_failed && !maintenance_bad);
     cleanup_read_error=1;
@@ -309,6 +352,11 @@ int main(int argc, char **argv)
         reset_dev();
         uint8_t before[0x4000];memcpy(before,nor,sizeof before);
         rc=ota_session();
+#if BOARD_SMK37
+        (void)body;
+        bad+=check("SMK: the FM-1 m-bootloader installer (no flash.bin) is refused, nothing written",
+                   rc==-3 && !committed && !bad_erase && area_erased() && !memcmp(before,nor,sizeof before));
+#else
         bad+=check("pinned m-bootloader v1.2 stages and commits",rc==0 && committed);
         bad+=check("boot staging never writes boot/app/user sectors",!bad_erase && !memcmp(before,nor,sizeof before));
         bad+=check("boot installer is not retained as our rescue loader",!ota_staged());
@@ -327,6 +375,7 @@ int main(int argc, char **argv)
         reset_dev();rc=ota_session();uint32_t total=requests;
         reset_dev();mute_after=total-1;rc=ota_session();
         bad+=check("boot staging needs host confirmation",rc==-13 && !committed && area_erased());
+#endif
         /* Same SHA implementation must handle short and padding-boundary inputs. */
         ota_sha256_t sh;uint8_t digest[32];
         static const uint8_t abc[32]={0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,

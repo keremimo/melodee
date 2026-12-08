@@ -9,8 +9,8 @@
  *   cmd 0x11  handshake -> we answer our package identity (MELODEE_ID)
  *   F0 22 24 35 7F F7  upgrade -> ota_session(): pull parts of the package
  *     with cmd 0x30 read requests, check them, stage the package's update
- *     loader at 0xE0000 (outside Melodee's store), ask 0xE0000000 ("success"),
- *     then write the UPDATA_PARM record (flash 0xE4F00 + RAM 0x01C7FD88) and
+ *     loader at 0xE0000 (outside Melodee's store; SMK-37: 0xBB000), ask 0xE0000000 ("success"),
+ *     then write the UPDATA_PARM record (flash 0xE4F00, SMK-37 0xBFF00, + RAM 0x01C7FD88) and
  *     reset. The SPL runs the loader, which installs the package.
  * Nothing is committed before the host's "success"; any failure erases the
  * staging area and Melodee carries on.
@@ -25,9 +25,27 @@
  *   ota_show(step, code)       progress / result for the screen
  *   ota_commit(parm)           write RAM record + reset (never returns on hardware)
  */
+#if BOARD_SMK37
+/* SMK-37: the last 5 sectors of the stock VM (0xBB000..0xBFFFF, FL_OTA in fm1_flash_map.h), below BTIF /
+ * USRTRIM 0xC0000..0xC1FFF; the update loader may drop records only below 0xC0000 (ldr_core.c) */
+#define OTA_AREA 0x000BB000u                     /* staged loader, 5 x 4 KiB */
+#define OTA_AREA_LEN 0x5000u
+#define OTA_RES (OTA_AREA + OTA_AREA_LEN - 0x100u)  /* 0xBFF00 = 4K boundary - 256: SPL scan */
+#define OTA_FL_LEN 0x9D000u                      /* flash.bin = [0, the PRCT end): only an SMK package stages here */
+#ifndef SMK_MODEL
+#define SMK_MODEL "SMK-37 Pro"                   /* (fm1_cc.h) */
+#endif
+#define OTA_PARM_ID "ota-" SMK_MODEL "_016"       /* the stock SMK app's record name (Pro 18 B, Elite 20 B) */
+#define OTA_PARM_ID_N (sizeof OTA_PARM_ID - 1u)
+_Static_assert(OTA_AREA + OTA_AREA_LEN <= 0xC0000u && OTA_AREA >= 0x9D000u, "SMK: OTA area outside the VM");
+_Static_assert(sizeof OTA_PARM_ID - 1u <= 32u, "SMK: the record name ends before +0x28");
+#else
 #define OTA_AREA 0x000E0000u                     /* staged loader, 5 x 4 KiB */
 #define OTA_AREA_LEN 0x5000u
 #define OTA_RES (OTA_AREA + OTA_AREA_LEN - 0x100u)  /* 0xE4F00 = 4K boundary - 256: SPL scan */
+#define OTA_PARM_ID "ota-FM-1_015"
+#define OTA_PARM_ID_N 12u
+#endif
 #define OTA_LDR_HCRC 0xEBAAu                     /* official update loader (usb_hid_ota.bin) */
 #define OTA_LDR_DCRC 0x5881u
 #define OTA_LDR_LEN 0x4DE1u
@@ -277,8 +295,16 @@ static int ota_stage(void)                       /* steps 1..6; 0 = host said su
     if ((rc = ota_ufw(hdr, &fl_off, &fl_len, &ota_off, &ota_len)) != 0)
         return rc;
     /* Any partition installs here: the package's own loader decides (ldr_core.c: this Melodee's moves the
-     * Prophet banks up before its app area, 0x93000, is written; an older one's ends at 0x89000). */
+     * Prophet banks up before its app area, 0x93000, is written; an older one's ends at 0x89000).
+     * SMK-37: only a package for the SMK's flash layout (flash.bin up to its PRCT end): an FM-1 package's loader
+     * would write the FM-1 app area and drop records up to 0xFC000, over BTIF / USRTRIM. Refused before anything
+     * is erased; the stock SMK package (the official loader, 0x9D000) stays accepted, the way back to stock. */
+#if BOARD_SMK37
+    if (fl_len != OTA_FL_LEN)
+        return -3;
+#else
     (void)fl_len;
+#endif
     if (!ota_off)
         return -3;
     /* 2. which loader: the official one (known CRCs; it rewrites the whole flash.bin
@@ -390,8 +416,8 @@ static int ota_session(void)
     ota_wr16(parm + 2, 0x5A0Du);
     ota_wr16(parm + 4, 0x5A01u);
     ota_wr16(parm + 6, 0x5441u);
-    for (i = 0; i < 12u; i++)
-        parm[8 + i] = (uint8_t)"ota-FM-1_015"[i];    /* the loader's own USB identity */
+    for (i = 0; i < OTA_PARM_ID_N; i++)
+        parm[8 + i] = (uint8_t)OTA_PARM_ID[i];    /* the loader's own USB identity */
     ota_wr32(parm + 72, OTA_AREA);
     ota_wr16(parm, ota_crc16(parm + 2, 78, 0));
 #if MELODEE_OTA_DRYRUN
