@@ -52,6 +52,11 @@ class ReleaseTests(unittest.TestCase):
         for model, stem in A.SMK_STEMS.items():
             (self.folder / f"{stem}-{A.VERSION}.fwsc").write_bytes(ufw(smk_flash, b"loader", release_product(A.VERSION, MODELS[model])))
             (self.folder / f"{stem}-{A.VERSION}-app.bin").write_bytes(decoded[0x120:0x121])
+        # the FM-1's m-card build: its package, app, synth modules and resource region
+        (self.folder / f"melodee-card-{A.VERSION}.fwsc").write_bytes(package.read_bytes())
+        (self.folder / f"melodee-card-{A.VERSION}-app.bin").write_bytes(decoded[0x120:0x121])
+        for kind in ("res", "mods"):
+            (self.folder / f"melodee-card-{A.VERSION}-{kind}.bin").write_bytes(kind.encode())
         for target in A.TARGETS:
             self.write_archive(target)
 
@@ -79,6 +84,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(set(info["core_builds"]), {f"melodee-{A.VERSION}.fwsc"})
         self.assertEqual(info["core_builds"][f"melodee-{A.VERSION}.fwsc"]["MELODEE_DUAL_CORE"], 1)
         self.assertEqual(set(info["smk_builds"]), {f"{stem}-{A.VERSION}.fwsc" for stem in A.SMK_STEMS.values()})
+        self.assertEqual(set(info["card_builds"]), {f"melodee-card-{A.VERSION}.fwsc"})
+        self.assertEqual(info["card_builds"][f"melodee-card-{A.VERSION}.fwsc"]["MELODEE_SD"], 1)
         for line in (self.folder / "SHA256SUMS").read_text().splitlines():
             digest, name = line.split("  ", 1)
             self.assertEqual(sha256((self.folder / name).read_bytes()), digest)

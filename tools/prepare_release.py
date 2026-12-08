@@ -57,6 +57,12 @@ def main():
         raise RuntimeError("Single-core release assets are retired")
     packages = dict([check_firmware(out, args.version, "melodee", "FM-1", APP_HI)])
     smk = dict(check_firmware(out, args.version, stem, MODELS[model], BOARDS["smk37"][0]) for model, stem in SMK_STEMS.items())
+    # the FM-1's m-card build (MELODEE_SD=1: SD card support, a package of its own with its own modules and resources)
+    card_name, card_info = check_firmware(out, args.version, "melodee-card", "FM-1", APP_HI)
+    for kind in ("res", "mods"):
+        if not (out / f"melodee-card-{args.version}-{kind}.bin").is_file():
+            raise RuntimeError(f"Missing m-card {kind} file: melodee-card-{args.version}-{kind}.bin")
+    card = {card_name: {**card_info, "MELODEE_SD": 1}}
     recovery = {}
     for target in TARGETS:
         name = f"fm1-recover-{VERSION}-{target}.zip"
@@ -74,7 +80,7 @@ def main():
         for file in (ROOT / "LICENSE", ROOT / "LICENSING.md", *(ROOT / "LICENSES").glob("*.txt")):
             archive.write(file, str(file.relative_to(ROOT)))
     info = {"version": VERSION, "product": expected, "branch": "next" if "-" in VERSION else "main", "commit": commit,
-            "builtAt": datetime.now(timezone.utc).isoformat(), "core_builds": packages, "smk_builds": smk,
+            "builtAt": datetime.now(timezone.utc).isoformat(), "core_builds": packages, "smk_builds": smk, "card_builds": card,
             "recovery_builds": recovery}
     (out / "BUILD_INFO.json").write_text(json.dumps(info, indent=2) + "\n")
     (out / "SHA256SUMS").write_text("".join(f"{sha256(p.read_bytes())}  {p.name}\n"

@@ -84,9 +84,15 @@ jobs:
         for model in pro elite mke; do
           BOARD=smk37 MODEL="$model" ./build.sh --release "$version"
         done
+        mkdir -p build/release-assets
+        # The FM-1's m-card build (SD card support, a build of its own: MELODEE_SD=1; the standard build holds none of
+        # it), with its app, synth modules and resource region: the installer's m-card box installs it
+        MELODEE_SD=1 ./build.sh --release "$version"
+        cp "build/release-melodee-card-$version/"*.fwsc "build/release-melodee-card-$version/"*-app.bin \
+           "build/release-melodee-card-$version/"*-mods.bin build/release-assets/
+        cp build/melodee-res.bin "build/release-assets/melodee-card-$version-res.bin"
         ./build.sh --release "$version"
         cp "build/melodee-$version.fwsc" build/melodee.fwsc
-        mkdir -p build/release-assets
         # each package with its app and the synths' modules the installer writes after it (fm1mods.js: every synth is
         # one since 2.0)
         cp "build/release-$version/"*.fwsc "build/release-$version/"*-app.bin "build/release-$version/"*-mods.bin \
@@ -104,6 +110,7 @@ jobs:
          # (the frozen tree's mod_build.py builds its host tool at -O0, which gcc cannot: clang)
          HOST_CC=$(command -v clang || echo cc) sh web/convert/build.sh)
         cp build/melodee-convert.bin "build/release-assets/melodee-$version-convert.bin"
+        cp build/melodee-convert.bin "build/release-assets/melodee-card-$version-convert.bin"
       test: |
         set -euo pipefail
         export PARALLEL=2 MELODEE_DUAL_CORE=1 MELODEE_CORE1_FALLBACK=0
