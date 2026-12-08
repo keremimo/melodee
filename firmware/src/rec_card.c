@@ -47,8 +47,20 @@
 #define RCD_TH 512u                              /* a take's first bytes kept in the stage (its header goes there last) */
 #ifdef FM1_IRQ_TARGET
 #define RCD_STAGE() melodee_dbg.stage          /* (the main loop's stage, main.c / ui_draw.c) */
+#define RCD_LOAD() (song.cpu_q8 > 0xFFFFu ? 0xFFFFu : song.cpu_q8)
 #else
 #define RCD_STAGE() 0u
+#define RCD_LOAD() 0u
+#endif
+#ifndef RCD_IDLE                                 /* (a host build: its clock stepped, its card's interrupt played) */
+#define RCD_IDLE() ((void)0)
+#endif
+#ifdef FM1_IRQ_TARGET
+#define RCD_IRQ_OFF() fm1_irq_off()
+#define RCD_IRQ_ON() fm1_irq_on()
+#else
+#define RCD_IRQ_OFF() ((void)0)
+#define RCD_IRQ_ON() ((void)0)
 #endif
 #ifndef RCD_US
 #ifdef FM1_IRQ_TARGET
@@ -79,7 +91,7 @@ static struct {
     uint16_t slices[MOD3_RING_N];                /* .. its slices (rcd_buf) */
     uint32_t tpos, tn, tslot;                    /* the take's file: written up to tpos, tn bytes waiting; its pad */
     uint8_t *stage;                              /* .. its stage (Record kit's: RCD_TH, then REC_CW) */
-    uint32_t gap_st; uint8_t st_at;
+    uint32_t gap_st, tick_at; uint8_t st_at, cold;
     uint32_t svc_at, gap_max, svc_n, svc_us;     /* the last service (us; 0 none claimed), the longest wait between
                                                   * two while a ring was claimed; services that served, their time */
     uint32_t opens, fails, reclaims, kb, short_ram;   /* since power-on, for the console */
@@ -88,9 +100,16 @@ static struct {
     uint32_t open_max, read_max;                 /* the slowest open (a claim answered) and read, us */
     uint8_t take, hooked, claimed;
     const rck_run_t *run[MOD3_RING_N];           /* each ring's file as sector runs (0: through FatFs) */
-    uint8_t sk;                                  /* the ring the card's stream reads for (MOD3_RING_N: none) */
-    uint32_t ssec, staken;                       /* .. the file's sector it gives next; blocks it gave since opened */
-    uint32_t streamed, switches, busy;           /* blocks the stream gave; streams opened for another ring; takes
+    uint16_t capped;                             /* rings whose RAM is less than their file wanted (rcd_buf) */
+    volatile uint8_t lock, owed, bad;            /* the main loop is at the stream: the interrupts keep off it (owed:
+                                                  * one came by); a block or an end left to the main loop (2: no ring's) */
+    uint8_t sk, qn;                              /* the ring the card's stream reads for, + 1 (0 none, RCD_PARKED: one
+                                                  * let go, its run all taken: the stream left open for the next
+                                                  * chained); the ring whose run is chained after it, + 1 */
+    uint32_t snext;               /* the card's sector after each's planned run; blocks the stream's
+                                                  * ring took since it began */
+    volatile uint32_t streamed;                  /* blocks the stream gave (the interrupts count: rcd_pump) */
+    uint32_t switches, busy;           /* blocks the stream gave; streams opened for another ring; takes
                                                   * that found no block in yet (the card still on its way) */
     uint8_t retry[MOD3_RING_N];                  /* each ring's damaged blocks in a row */
     uint32_t fed[MOD3_RING_N];                   /* when each ring was last given slices (us) */
@@ -411,16 +430,40 @@ static int rck_delete(uint32_t c)
 }
 
 /* ---- playing: the rings ---- */
+#define RCD_PARKED 0xFFu
+#define RCD_URGENT_US 6000u
+#define RCD_Q 3u                                 /* rings' runs chained after the stream's (sd.c SDA_RUNS - 1) */
+static struct { uint32_t next; uint8_t k; } rcd_q[RCD_Q] __attribute__((section(".pool")));   /* (the first rcd.qn: ring,
+                                                  * the card's sector after its planned run) */
+static int rcd_queued(uint32_t k)
+{
+    for (uint32_t i = 0; i < rcd.qn; i++)
+        if (rcd_q[i].k == k) return 1;
+    return 0;
+}
+/* the main loop at the stream's state (rcd.sk, the runs chained, sd.c's): the interrupts' rcd_pump keeps off it. The
+ * barrier: what the interrupt changed is read again, not kept from before */
+#define RCD_LOCK() do { rcd.lock = 1; __asm__ volatile("" ::: "memory"); } while (0)
+static void rcd_unlock(void);
 static void rcd_unstream(void)                   /* the card's stream let go (its blocks read ahead dropped) */
 {
 #if RCD_STREAM
-    if (rcd.sk) { (void)sd_app_close(); rcd.sk = 0; }
+    if (rcd.sk) { (void)sd_app_close(); rcd.sk = rcd.qn = 0; }
+    rcd.bad = 0;
 #endif
 }
 static void rcd_close(uint32_t k)
 {
     if (rcd.req[k]) { rcd.last_wr = rec_rings->r[k].wr; (void)f_close(&rcd.f[k]); }
-    if (rcd.sk == k + 1u) rcd_unstream();
+#if RCD_STREAM
+    RCD_LOCK();                                /* (the interrupts' rcd_pump kept off the stream meanwhile) */
+    if (rcd_queued(k) || (rcd.sk == k + 1u && (rcd.qn || sd_app_left())))
+        rcd_unstream();                          /* (blocks of its file on their way) */
+    else if (rcd.sk == k + 1u)
+        rcd.sk = RCD_PARKED;                     /* (its run all taken: the card's read left open, the next ring's run
+                                                  * chained after it, no start of the main loop's) */
+    rcd_unlock();
+#endif
     rcd.req[k] = 0;
     rcd.run[k] = 0;
 }
@@ -445,6 +488,7 @@ static void rcd_unbuf(uint32_t k)                /* (its claim gone: nothing rea
     resource_release(RES_CARD_RING + k);
     UA_MEMORY_GUARD_ON();
     rcd.buf[k] = 0;
+    rcd.capped &= (uint16_t)~(1u << k);
 }
 /* ring k's RAM for a file with need slices to come: a power of two that holds them all if it may (a short pad: read
  * once, the card never behind it) up to 8 KB, a longer file's 4 KB, and no more than leaves RCD_CHUNK (2 KB) for every
@@ -453,7 +497,16 @@ static void rcd_unbuf(uint32_t k)                /* (its claim gone: nothing rea
 static uint32_t *rcd_buf(uint32_t k, uint32_t need)
 {
     uint32_t idle = 0, cap = need <= 2u * RCD_SLICES ? 2u * RCD_SLICES : RCD_SLICES, n = 64u, room = 0;
-    rcd_unbuf(k);                                /* (the hit before's: sized afresh) */
+    while (n < need && n < cap) n <<= 1;
+    /* the hit before's RAM kept when it is as large as this file wants, or was all the arena gave: sized afresh for
+     * every hit, the arena's gaps were walked four times over (part of it with the interrupts off), ~3 ms an answer
+     * beside heavy synths, and the fourth of four pads struck together waited 48 ms for its (2026-12-08) */
+    if (rcd.buf[k] && (rcd.slices[k] >= n || (rcd.capped >> k & 1u)))
+        return rcd.buf[k];
+    rcd_unbuf(k);
+    rcd.capped &= (uint16_t)~(1u << k);
+    const uint32_t full = n;
+    n = 64u;
     for (uint32_t bank = 0; bank < RESOURCE_BANKS; bank++) {   /* (rings the arena's gaps hold, RCD_CHUNK each: its
                                                   * free bytes in all say more than fit, 2026-12-08 3.7 KB free, no ring) */
         if (bank == RESOURCE_CACHE_BANK && !RESOURCE_CACHE_AVAILABLE) continue;
@@ -472,6 +525,7 @@ static uint32_t *rcd_buf(uint32_t k, uint32_t need)
                                                   * a smaller ring, kept topped up, rather than no hit) */
         if (!p) rcd.short_ram++;
         else if (n < want) rcd.shrunk++;
+        if (p && n < full) rcd.capped |= (uint16_t)(1u << k);
         rcd.buf[k] = (uint32_t *)p;
         rcd.slices[k] = (uint16_t)(p ? n : 0u);
     }
@@ -506,14 +560,18 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
         if (fr == FR_OK) {
             uint32_t size = (uint32_t)f_size(&rcd.f[k]) / 8u;
             rcd.last_size = (uint32_t)f_size(&rcd.f[k]); rcd.last_from = from;
-            if (size > from && f_lseek(&rcd.f[k], (FSIZE_t)from * 8u) == FR_OK) {
+            /* (a file with its sectors mapped streams by them: no seek, which walked the FAT on the card, 3 ms and
+             * the stream's end for every hit: the fourth of four pads struck together was answered 48 ms late and
+             * its head ran out, 2026-12-08. Through FatFs it is sought where the ring stands, rcd_ring) */
+            const uint32_t mapped = RCD_STREAM && rck[c].runs && rck[c].runs[pad].nrun;
+            if (size > from && (mapped || f_lseek(&rcd.f[k], (FSIZE_t)from * 8u) == FR_OK)) {
                 end = size - from;
                 r->buf = rcd_buf(k, end);        /* (sized by what the file still holds) */
                 r->mask = (r->buf ? rcd.slices[k] : RCD_SLICES) - 1u;
             }
             if (end && r->buf) {
                 rcd.req[k] = q;
-                rcd.run[k] = RCD_STREAM && rck[c].runs && rck[c].runs[pad].nrun ? &rck[c].runs[pad] : 0;
+                rcd.run[k] = mapped ? &rck[c].runs[pad] : 0;
                 rcd.from[k] = from;
                 rcd.opens++;
             } else {
@@ -532,59 +590,43 @@ static void rcd_answer(uint32_t k, uint32_t q, uint32_t now)
 #if RCD_STREAM
 #define RCD_RETRIES 4u                           /* a ring's damaged blocks in a row read again from the stream */
 #define RCD_WAIT_US 1500u                        /* the stream's next block waited for this long at most */
-#define RCD_FIRST_US 2000u                       /* a stream just opened: its first block waited for this long (the card
-                                                  * answers in a ms or two), so a fresh hit isn't left a whole pass */
+#define RCD_OPEN_US 12000u                       /* .. a start's first block, where the pass has the time */
 /* ring k's next block from the card's stream (one open at a time, read ahead in SPI1's interrupt): 1 slices given,
  * 0 no room for a block's, 2 the block not in yet (the card still on its way: the pass ends, the stream reads on),
  * -1 the stream failed (the ring goes on through FatFs) */
-static int rcd_stream(uint32_t k, uint32_t rem)
+/* ring k's next run on the card: the whole blocks its room takes from where it stands (to its file's end, its file's
+ * piece's end), the first's sector in *lba. 0: no room for a block, or nothing left */
+static uint32_t rcd_plan(uint32_t k, uint32_t *lba)
 {
-    mod_ring_v3 *r = &rec_rings->r[k];
+    const mod_ring_v3 *r = &rec_rings->r[k];
     const rck_run_t *u = rcd.run[k];
-    uint32_t wr = r->wr, m = r->mask, left = r->end - wr, room = m + 1u - (wr - r->rd);
-    uint32_t pos = (rcd.from[k] + wr) * 8u, sec = pos / 512u, skip = pos % 512u, n = (512u - skip) / 8u, wait = 0;
+    uint32_t wr = r->wr, left = r->end - wr, room = r->mask + 1u - (wr - r->rd);
+    uint32_t pos = (rcd.from[k] + wr) * 8u, sec = pos / 512u, n1 = (512u - pos % 512u) / 8u, n, i = 0;
     if (!left)
         return 0;
+    if (n1 >= left) {
+        n1 = left;
+        n = 1;
+    } else
+        n = 1u + (left - n1 + 63u) / 64u;
+    if (room < n1)
+        return 0;
+    if (n > 1u + (room - n1) / 64u) n = 1u + (room - n1) / 64u;
+    while (i < u->nrun && sec >= u->n[i]) sec -= u->n[i++];
+    if (i == u->nrun)
+        return 0;
+    if (n > u->n[i] - sec) n = u->n[i] - sec;
+    *lba = u->lba[i] + sec;
+    return n;
+}
+/* the block in rcd_blk, ring k's next: its slices given */
+static void rcd_put(uint32_t k)
+{
+    mod_ring_v3 *r = &rec_rings->r[k];
+    uint32_t wr = r->wr, m = r->mask, left = r->end - wr, skip = (rcd.from[k] + wr) * 8u % 512u, n = (512u - skip) / 8u;
+    const uint32_t *b = (const uint32_t *)(const void *)(rcd_blk + skip);
     if (n > left)
         n = left;
-    if (room < n)
-        return 0;                                /* (a block's slices whole: the stream goes on from its end) */
-    if (rcd.sk != k + 1u || rcd.ssec != sec) {
-        uint32_t i = 0, at = sec;
-        while (i < u->nrun && at >= u->n[i]) at -= u->n[i++];
-        if (i == u->nrun)
-            return -1;
-        if (rcd.sk && rcd.sk != k + 1u) rcd.switches++;
-        rcd_unstream();
-        if (sd_app_open_run(u->lba[i] + at, u->n[i] - at))
-            return -1;
-        rcd.sk = (uint8_t)(k + 1u);
-        rcd.ssec = sec;
-        rcd.staken = 0;
-        wait = RCD_FIRST_US;
-    } else if (sd_app_cold())                      /* (the screen's turn ended the card's side with no block kept: opened
-                                                  * again at this take, its first block as far off as a new stream's.
-                                                  * Waited for less, a redraw's every band ended it before a block
-                                                  * came: a hit's ring not fed once in a head's time, 2026-12-08) */
-        wait = RCD_FIRST_US;
-    if (wait < rem)                              /* (the stream's next block waited for, in the pass's time left: it
-                                                  * lands a block's time after the last, and a BUSY taken at once
-                                                  * moved the card to another ring, a restart a block, 2026-12-08) */
-        wait = rem < RCD_WAIT_US ? rem : RCD_WAIT_US;
-    uint32_t t0 = RCD_US();
-    int rc = sd_app_next(rcd_blk, wait);
-    if (RCD_US() - t0 > rcd.read_max) rcd.read_max = RCD_US() - t0;
-    if (rc == SD_E_BUSY) { rcd.busy++; return 2; }
-    if (rc == SD_E_RANGE) { rcd_unstream(); return 1; }   /* (the run read: the next opens the file's next run) */
-    if (rc == SD_E_CRC || rc == SD_E_READ) {    /* (a damaged block: sd.c ended the stream to read it again; this
-                                                  * ring's next turn opens it there, FatFs only after RCD_RETRIES) */
-        rcd_unstream();
-        rcd.fails++;
-        return ++rcd.retry[k] <= RCD_RETRIES ? 2 : -1;
-    }
-    if (rc) { rcd_unstream(); rcd.fails++; return -1; }
-    rcd.retry[k] = 0;
-    const uint32_t *b = (const uint32_t *)(const void *)(rcd_blk + skip);
     for (uint32_t j = 0; j < n; j++) {
         uint32_t at = (wr + j) & m;
         r->buf[2u * at] = b[2u * j];
@@ -594,10 +636,168 @@ static int rcd_stream(uint32_t k, uint32_t rem)
     r->wr = wr + n;
     rcd.fed[k] = RCD_US();
     rcd.kb += n * 8u;
-    rcd.ssec++;
-    rcd.staken++;
-    rcd.streamed++;
-    return 1;
+}
+/* the run after the stream's chained ahead: the emptiest other ring under a quarter, so the card's
+ * interrupt goes to it by itself when the stream's planned run ends (sd.c sd_app_chain) */
+/* a ring worth a run of the card's: room for two blocks, or for all its file has left. A start costs the card ~1 ms
+ * and a hop of the stream: topped up a block at a time (tried again 2026-12-08, the simulator's 40 ms stalls liked it)
+ * four pads alone lost 15 hits of 232 on the device to the card's starts, none with two */
+static int rcd_worth(const mod_ring_v3 *r)
+{
+    uint32_t room = r->mask + 1u - (r->wr - r->rd), left = r->end - r->wr;
+    return left && (room >= 128u || room >= left);
+}
+static void rcd_ahead(void)
+{
+    while (rcd.sk && rcd.qn < RCD_Q) {
+        uint32_t best = MOD3_RING_N, bf = ~0u, lba = 0, n;
+        for (uint32_t k = 0; k < MOD3_RING_N; k++) {
+            const mod_ring_v3 *r = &rec_rings->r[k];
+            uint32_t q = r->req, fill = r->wr - r->rd;
+            if (!q || q != r->ack || rcd.req[k] != q || !rcd.run[k] || k + 1u == rcd.sk || r->wr >= r->end ||
+                rcd_queued(k))
+                continue;
+            if (!rcd_worth(r) || fill >= bf)
+                continue;
+            bf = fill, best = k;
+        }
+        if (best == MOD3_RING_N || !(n = rcd_plan(best, &lba)) || sd_app_chain(lba, n, best))
+            return;
+        rcd_q[rcd.qn].k = (uint8_t)best;
+        rcd_q[rcd.qn++].next = lba + n;
+        rcd.switches++;
+    }
+}
+/* ring k's next block from the card's stream (one read open at a time, read ahead in SPI1's interrupt, the next
+ * ring's run chained after it): 1 slices given (k's, or the stream's ring's on the way to k's), 0 no room for a
+ * block's or two rings ahead of it, 2 the block not in yet (the card on its way: the pass ends, the stream reads on),
+ * -1 the stream failed (the ring goes on through FatFs) */
+/* the blocks read ahead given to their rings, the next rings' runs chained, the stream's own run let on while its
+ * ring has room: in SPI1's interrupt as each block lands and from TIMER5's (rcd_kick), so the rings fill while the
+ * main loop is held up. Beside heavy synths it got no time for 20-60 ms at a stretch, the card idle with its blocks
+ * untaken and no run planned, and the rings ran dry (2026-12-08). The main loop: only holding rcd.lock */
+static void rcd_pump(void)
+{
+    uint32_t tag = 0, lba = 0, n;
+    while (rcd.sk && !rcd.bad) {
+        int rc = sd_app_take(rcd_blk, &tag);
+        if (rc == SD_E_BUSY || rc == SD_E_RANGE)
+            break;
+        if (rc) { rcd.bad = 1; return; }         /* (damaged, the card silent: the main loop's, rcd_stream) */
+        if (rcd.qn && tag == rcd_q[0].k && tag + 1u != rcd.sk) {   /* (the chained run's first block: the stream's
+                                                  * ring now) */
+            rcd.sk = (uint8_t)(tag + 1u);
+            rcd.snext = rcd_q[0].next;
+            for (uint32_t i = 1; i < rcd.qn; i++) rcd_q[i - 1u] = rcd_q[i];
+            rcd.qn--;
+        }
+        if (tag + 1u != rcd.sk) { rcd.bad = 2; return; }   /* (a block of no ring's: never) */
+        rcd.retry[tag] = 0;
+        rcd_put(tag);
+        rcd.streamed++;
+    }
+    if (!rcd.sk || rcd.bad)
+        return;
+    rcd_ahead();
+    if (!rcd.qn && rcd.sk != RCD_PARKED && !sd_app_left() && rcd_worth(&rec_rings->r[rcd.sk - 1u]) &&
+        (n = rcd_plan(rcd.sk - 1u, &lba)) != 0 && lba == rcd.snext && !sd_app_more(n))
+        rcd.snext = lba + n;                     /* (nothing chained: the read goes on where the card stands) */
+}
+static void rcd_pump_irq(void)                   /* (the interrupts') */
+{
+    if (rcd.lock) { rcd.owed = 1; return; }
+    rcd_pump();
+}
+static __attribute__((noinline)) void rcd_kick(void) { if (rcd.sk) rcd_pump_irq(); }   /* TIMER5's, every few ticks: a card at its runs' end
+                                                  * with rings drained since is given runs again */
+static void rcd_unlock(void)
+{
+    __asm__ volatile("" ::: "memory");
+    rcd.lock = 0;
+    if (rcd.owed) {
+        RCD_IRQ_OFF();
+        rcd.owed = 0;
+        rcd_pump();
+        RCD_IRQ_ON();
+    }
+}
+/* ring k's stream seen to by the main loop: its run chained or the card's read opened (again, after the screen's
+ * turn; a start's first block waited for, or the screen's next band ends the start before it comes), a damaged block
+ * or a silent card dealt with. The blocks themselves go to the rings in the interrupts (rcd_pump). 1 it started or
+ * changed, 0 nothing to do, 2 a start's block not in yet, -1 the stream failed (the ring goes on through FatFs) */
+static int rcd_stream(uint32_t k, uint32_t rem)
+{
+    uint32_t lba = 0, n, tag = 0, fresh = 0, s0;
+    int rc = 0, g = 0;
+    (void)rem;
+    RCD_LOCK();
+    if (rcd.bad == 2u) { rcd_unstream(); rcd.fails++; rcd.bad = 0; }
+    if (rcd.bad) {                               /* (the interrupt left it a block or an end it can't take) */
+        rcd.bad = 0;
+        rc = sd_app_next(rcd_blk, 0, &tag);
+        if (rc == SD_E_BUSY) { rcd.busy++; g = 2; }
+        else if (rc == SD_E_CRC || rc == SD_E_READ) {   /* (a damaged block: sd.c ended the stream to read it again;
+                                                  * this ring's next turn opens it there, FatFs only after RCD_RETRIES) */
+            rcd_unstream();
+            rcd.fails++;
+            g = ++rcd.retry[k] <= RCD_RETRIES ? 2 : -1;
+        } else if (rc) { rcd_unstream(); if (rc != SD_E_RANGE) { rcd.fails++; g = -1; } }
+        else if (tag + 1u == rcd.sk) { rcd_put(tag); rcd.streamed++; g = 1; }
+        else { rcd_unstream(); rcd.fails++; g = 2; }
+        rcd_unlock();
+        return g;
+    }
+    rcd_pump();
+    s0 = rcd.streamed;
+    if (rcd.sk && (rc = sd_app_resume()) != 0) {  /* (off the card for the screen's turn) */
+        if (rc < 0) { rcd_unstream(); rcd.fails++; }
+        else fresh = 1;
+    }
+    if (rcd_queued(k))
+        ;                                        /* (chained: its blocks after the stream's ring's) */
+    else if (rcd.sk == k + 1u) {
+        if (!sd_app_left() && !rcd.qn && (n = rcd_plan(k, &lba)) != 0) {
+            if (lba != rcd.snext || sd_app_more(n)) {
+                rcd_unstream();                  /* (its file's next piece: a new start) */
+                g = sd_app_open_run(lba, n, k) ? -1 : 1;
+                if (g > 0) { rcd.sk = (uint8_t)(k + 1u); fresh = 1; }
+            }
+            if (g >= 0) rcd.snext = lba + n;
+        }
+    } else if (rcd.qn < RCD_Q && (n = rcd_plan(k, &lba)) != 0) {
+        if (rcd.sk && !sd_app_chain(lba, n, k)) {
+            rcd_q[rcd.qn].k = (uint8_t)k;
+            rcd_q[rcd.qn++].next = lba + n;
+            rcd.switches++;
+            g = 1;
+        } else if (!rcd.qn) {
+            if (rcd.sk && rcd.sk != RCD_PARKED) rcd.switches++;
+            rcd_unstream();
+            g = sd_app_open_run(lba, n, k) ? -1 : 1;
+            if (g > 0) { rcd.sk = (uint8_t)(k + 1u); rcd.snext = lba + n; fresh = 1; }
+        }
+    }
+    rcd_unlock();
+    if (fresh) {                                 /* (the start's first block: RCD_OPEN_US at most) */
+        uint32_t t0 = RCD_US();
+        while (rcd.streamed == s0 && !rcd.bad && RCD_US() - t0 < RCD_OPEN_US)
+            RCD_IDLE();
+        if (RCD_US() - t0 > rcd.read_max) rcd.read_max = RCD_US() - t0;
+        if (rcd.streamed == s0) {
+            rcd.busy++;
+            if (++rcd.cold >= 3u) {              /* (three waits and no block: the start given up, opened again at
+                                                  * its ring's next turn) */
+                rcd.cold = 0;
+                RCD_LOCK();
+                rcd_unstream();
+                rcd_unlock();
+            } else if (!rcd.bad)
+                rcd.bad = 1;                     /* (.. a card stuck or silent is found by a take of the main loop's) */
+            return 2;
+        }
+        rcd.cold = 0;
+    }
+    return g;
 }
 #endif
 /* ring k topped up by one chunk: 1 it took slices (or changed), 0 nothing to do, 2 the stream's block not in yet */
@@ -675,9 +875,9 @@ static void rcd_serve(uint32_t us, uint32_t now)
     uint32_t t0 = RCD_US();
     if (!card_ready())
         return;
-    uint32_t done = 0, waited = 0;               /* (rings with nothing to do this service; the stream's ring had no
+    uint32_t done = 0;               /* (rings with nothing to do this service; the stream's ring had no
                                                   * block in yet) */
-    while (RCD_US() - t0 <= us) {                /* one step at a time: the emptiest ring (a claim to answer first),
+    for (;;) {                                   /* one step at a time: the emptiest ring (a claim to answer first),
                                                   * but the stream's ring kept on to 3/4 full or while nothing else is
                                                   * needy (a switch costs the card a restart and the blocks read ahead),
                                                   * unless another runs under a quarter while it holds more (all short:
@@ -688,7 +888,7 @@ static void rcd_serve(uint32_t us, uint32_t now)
             if ((done >> k & 1u) || !r->req) continue;
             uint32_t fill = r->req != r->ack ? 0u : r->wr - r->rd;
 #if RCD_STREAM
-            if (RCD_STREAM && rcd.run[k] && k + 1u != rcd.sk && fill > (r->mask + 1u) / 4u * 3u)
+            if (RCD_STREAM && rcd.run[k] && r->req == r->ack && k + 1u != rcd.sk && !rcd_queued(k) && !rcd_worth(r))
                 continue;                        /* (another ring's stream for less than a quarter: not worth the
                                                   * card's restart yet; filled up in one go once it is) */
 #endif
@@ -696,29 +896,40 @@ static void rcd_serve(uint32_t us, uint32_t now)
         }
         if (best == MOD3_RING_N) break;
         const mod_ring_v3 *b = &rec_rings->r[best];
-        uint32_t needy = b->req != b->ack || bf < (b->mask + 1u) / 2u;
-#if RCD_STREAM
-        uint32_t s = rcd.sk ? rcd.sk - 1u : MOD3_RING_N;
-        if (s < MOD3_RING_N && s != best && !(done >> s & 1u) && b->req == b->ack) {
-            const mod_ring_v3 *c = &rec_rings->r[s];
-            uint32_t sf = c->wr - c->rd, urgent = bf < (b->mask + 1u) / 4u && sf >= (c->mask + 1u) / 4u;
-            if (c->req && c->req == c->ack && !urgent && (sf + 64u <= c->mask + 1u || !needy))
-                best = s, needy = 1u;
+        {                                        /* the pass's time, RCD_URGENT_US while a ring is under a quarter: a
+                                                  * redraw's bands gave the card 1.5 ms each, a stream's start, and
+                                                  * the screen's next band ended it (one bus): the rings ran dry
+                                                  * through a long redraw beside heavy synths, 2026-12-08 */
+            uint32_t el0 = RCD_US() - t0;
+            if (el0 > us && !(el0 <= RCD_URGENT_US && (b->req != b->ack || bf < (b->mask + 1u) / 4u)))
+                break;
         }
-        if (waited && !needy)
-            break;                               /* (the stream's block on its way, no ring short: the next pass) */
-#endif
         uint32_t el = RCD_US() - t0;
         int g = rcd_ring(best, now, el < us ? us - el : 0u);
-        if (g == 2) {                            /* (its block on its way, the interrupt reading on: the others
-                                                  * meanwhile) */
-            done |= 1u << best;
-            waited = 1;
-            continue;
-        }
+        if (g == 2)
+            break;                               /* (a start's block not in within its wait, a card slow to start:
+                                                  * the pass ends, the interrupt reads on and gives it to its ring) */
         if (!g) done |= 1u << best;
         fm1_wdt_feed();
     }
+#if RCD_STREAM
+    /* a ring low and the card reading: the bus left the card's a little longer, the interrupts filling the rings
+     * meanwhile. Between a redraw's bands (under a quarter, RCD_URGENT_US from the pass's start) each service gave
+     * the card its start and one block before the screen's next band ended the read; the main loop's own pass
+     * (any ring with a run's room, its budget) leaves the rings full for a stall with the bus the screen's */
+    for (;;) {
+        uint32_t low = 0;
+        for (uint32_t k = 0; k < MOD3_RING_N && !low; k++) {
+            const mod_ring_v3 *r = &rec_rings->r[k];
+            low = r->req && r->req == r->ack && rcd.run[k] && r->wr < r->end &&
+                  (us > RCD_URGENT_US ? (uint32_t)rcd_worth(r) : r->wr - r->rd < (r->mask + 1u) / 4u);
+        }
+        if (!low || !rcd.sk || rcd.bad || RCD_US() - t0 >= (us > RCD_URGENT_US ? us : RCD_URGENT_US))
+            break;
+        RCD_IDLE();
+        __asm__ volatile("" ::: "memory");
+    }
+#endif
     rcd.svc_n++;
     rcd.svc_us += RCD_US() - t0;
     if (rcd.svc_at) rcd.svc_at = RCD_US() | 1u;   /* (the wait counted from the service's end) */
@@ -764,9 +975,11 @@ static void rcd_tick(void)
 {
     uint32_t now = RCD_US(), want = (uint32_t)rcd_wants();
     rcd_watch(now);
-    if (rcd.claimed && rcd.svc_at && now - (rcd.svc_at & ~1u) > rcd.gap_max) {
+    if (rcd.claimed && rcd.svc_at && now - (rcd.svc_at & ~1u) > rcd.gap_max &&
+        now - (rcd.svc_at & ~1u) < 0x08000000u) {   /* (fm1_micros wraps at 179 s, not 2^32: that one wait not counted) */
         rcd.gap_max = now - (rcd.svc_at & ~1u);
-        rcd.gap_st = (uint32_t)rcd.st_at << 8 | RCD_STAGE();   /* (the main loop's stage at its ends) */
+        rcd.gap_st = (uint32_t)rcd.st_at << 8 | RCD_STAGE() | RCD_LOAD() << 16;   /* (the main loop's stage at its
+                                                  * ends, the audio's share of the processor then, 1/256) */
     }
     rcd.st_at = (uint8_t)RCD_STAGE();
     rcd.svc_at = rcd.claimed ? (now | 1u) : 0u;
@@ -774,7 +987,13 @@ static void rcd_tick(void)
         lcd_sync();                              /* (the panel's band out: the bus the card's) */
         rcd_serve(RCD_SVC_US, fm1_ms);
     }
+    rcd.tick_at = RCD_US();
 }
+/* gfx.c, inside a canvas's drawing (its rectangles, its letters): the rings' turn once RCD_DUE_US has gone by with no
+ * blit. A panel drawn beside heavy synths took 72 ms from one blit to the next (the audio's interrupts three quarters
+ * of the processor), longer than a head: seven rings dry at once, 2026-12-08 */
+#define RCD_DUE_US 4000u
+static void lcd_due(void) { if (RCD_US() - rcd.tick_at > RCD_DUE_US) rcd_tick(); }
 /* lcd.c: between two bands of a transfer while the main loop draws */
 static void lcd_svc(void) { rcd_tick(); }
 static void rcd_hooks(void);
@@ -975,4 +1194,10 @@ static int rcd_edit(uint32_t s, const void *head, uint32_t hn, uint32_t skip)
     if (f_rename(t, p) != FR_OK) { (void)f_unlink(t); return -1; }
     return rck_load(c);
 }
-static void rcd_hooks(void) { rcd.hooked = 1; }
+static void rcd_hooks(void)
+{
+    rcd.hooked = 1;
+#if RCD_STREAM && defined(FM1_IRQ_TARGET) && defined(SD_AHEAD_N)
+    sdx_pump = rcd_pump_irq;
+#endif
+}

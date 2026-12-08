@@ -108,7 +108,9 @@ def relocate(ir, roots, required_root="fm1_alnk0_irq", low=()):   # fm1-base (pl
         name = pending.pop()
         # usb_poll is deliberately excluded: TIMER5 calls it only outside
         # the audio interrupt. Nested endpoint/UART/input work remains resident.
-        if name == 'usb_poll' or name not in functions or name in selected:
+        # rcd_kick (a card kit's rings filled from TIMER5, rec_card.c) likewise stays in flash: a block's copy
+        # and its CRC16 every few ms, not per sample, and the pool has no room for its closure.
+        if name in ('usb_poll', 'rcd_kick') or name not in functions or name in selected:
             continue
         selected.add(name)
         pending.extend(REFERENCE.findall(functions[name][5]))

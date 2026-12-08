@@ -528,20 +528,31 @@ static void sd_recover(void)
 #define SD_AHEAD_N 4u                      /* blocks read ahead in SPI1's interrupt (2 KB): the card goes on while the
                                             * render and the screen hold the main loop */
 #endif
-static struct {                            /* an app's read: its run of sectors, open again after the screen's turns */
-    uint8_t mode, planned, waiting;
-    uint32_t next, left, t0;               /* the next sector the app takes; the run's sectors left; its wait's start */
+static struct {                            /* an app's read: its run of sectors, open again after the screen's turns;
+                                            * a second run chained after it (sd_app_chain), which the read-ahead's
+                                            * interrupt starts itself at the first's end */
+    uint8_t mode, waiting, nrun;
+    uint8_t armed;                         /* chained runs that are the interrupt's already (one refused while
+                                            * its queue is full: offered again at the next take) */
+    uint32_t t0;                           /* a wait's start */
 } sda;
+#define SDA_RUNS 4u                        /* the run taken and SDX_Q chained (sd_ahead.h) */
+static struct { uint32_t next, left, tag; } sda_r[SDA_RUNS] PLAT_POOL;   /* a run: the next sector the app takes, its
+                                            * sectors left, its tag */
 #if SD_AHEAD_N
 #include "sd_ahead.h"
 #else
 #define sd_ahead_on() 0
-static void sd_ahead_begin(uint32_t limit) { (void)limit; }
-static void sd_ahead_end(void) {}
-static int sd_ahead_take(uint8_t *p) { (void)p; return SD_E_STATE; }
+static void sd_ahead_begin(uint32_t limit, uint32_t tag) { (void)limit; (void)tag; }
+static int sd_ahead_end(void) { return 0; }
+static int sd_ahead_take(uint8_t *p, uint32_t *tag, int keep) { (void)p; (void)tag; (void)keep; return SD_E_STATE; }
 static int sd_ahead_stuck(void) { return 0; }
 static uint32_t sd_ahead_kept(void) { return 0; }
+static uint32_t sd_ahead_kept_of(uint32_t tag) { (void)tag; return 0; }
 static void sd_ahead_drop(void) {}
+static int sd_ahead_can(void) { return 0; }
+static int sd_ahead_chain(uint32_t arg, uint32_t n, uint32_t tag) { (void)arg; (void)n; (void)tag; return -1; }
+static int sd_ahead_more(uint32_t n) { (void)n; return -1; }
 #endif
 static int sd_stream_mode(void) { return sds.mode; }
 static uint32_t sd_rs_next(void) { return sds.next; }
@@ -559,14 +570,17 @@ static int sd_stream_close(void)
     old = sd_budget(SD_CLOSE_MS);
     sds.mode = SDS_NONE;
     if (mode == SDS_READ) {
-        sd_ahead_end();                    /* (an app's read ahead stopped first: the bus the polled path's) */
+        const int stopped = sd_ahead_end();   /* (an app's read ahead stopped first: the bus the polled path's) */
         if (sds.dma) {
             fm1_sd_dma_end(512u);
             fm1_sd_xfer(0xFFu);
             fm1_sd_xfer(0xFFu);
         }
         sds.dma = 0;
-        if (sd_stop_bad(sd_cmd(12u, 0))) {  /* not stopped for sure: started again before the bus goes back */
+        if (stopped) {                     /* (the interrupt's own CMD12 went in already, for a chained run) */
+            if (!sd_ready(500u))
+                rc = SD_E_TIMEOUT;
+        } else if (sd_stop_bad(sd_cmd(12u, 0))) {  /* not stopped for sure: started again before the bus goes back */
             rc = SD_E_READ;
             sd_recover();
         } else if (!sd_ready(500u))
@@ -851,14 +865,34 @@ static void sd_streams_end(int lend)
 /* ---- an app's read (fm1-base plat_sd_read_open / _next / plat_sd_close, the read side): a run of sectors taken a
  * block at a time; the screen's turns (sd_bus_lend) and any other card call (sd_bus_release) end the card's side, and
  * the next take opens it again after the blocks read ahead and kept ---- */
-static int sd_app_open(void)               /* the app's read open (again) on the card: 0 or SD_E_* */
+static void sd_app_shift(void)             /* the first run done: the chained one the first */
 {
-    uint32_t old = sd_budget(SD_CALL_MS);
+    for (uint32_t i = 1; i < sda.nrun; i++) sda_r[i - 1u] = sda_r[i];
+    sda.nrun--;
+    if (sda.armed) sda.armed--;
+}
+static void sd_app_arm(void)               /* the chained run given to the interrupt */
+{
+    while (sda.nrun > 1u + sda.armed && sds.mode == SDS_READ) {
+        const uint32_t i = 1u + sda.armed;
+        if (sd_ahead_chain(sd.hc ? sda_r[i].next : sda_r[i].next << 9, sda_r[i].left, sda_r[i].tag))
+            break;
+        sda.armed++;
+    }
+}
+static int sd_app_open(void)               /* the app's read open (again) on the card: 0 or SD_E_*. At the first run
+                                            * with blocks neither taken nor kept in the slots, the chained one after */
+{
+    uint32_t old = sd_budget(SD_CALL_MS), i, kept = 0, at;
     int rc = 0;
-    const uint32_t kept = sd_ahead_kept(), at = sda.next + kept;   /* (after the blocks read ahead and kept) */
-    if ((sda.planned && kept >= sda.left) || at >= sd.sectors) {
+    for (i = 0; i < sda.nrun; i++) {
+        kept = sd_ahead_kept_of(sda_r[i].tag);
+        if (kept < sda_r[i].left)
+            break;
+    }
+    if (i == sda.nrun || (at = sda_r[i].next + kept) >= sd.sectors) {
         sd_due = old;
-        return 0;                          /* (all the run's blocks in the slots: nothing more to read) */
+        return 0;                          /* (all the runs' blocks in the slots: nothing more to read) */
     }
     sd_bus_release();
     sd_begin();
@@ -869,7 +903,9 @@ static int sd_app_open(void)               /* the app's read open (again) on the
         sds.mode = SDS_READ;
         sds.next = at;
         sds.dma = 0;
-        sd_ahead_begin(sda.planned ? sda.left - kept : sd.sectors - at);
+        sd_ahead_begin(sda_r[i].left - kept, sda_r[i].tag);
+        sda.armed = (uint8_t)i;            /* (the runs after the one opened: chained again) */
+        sd_app_arm();
     }
     sd_due = old;
     return rc;
@@ -895,35 +931,101 @@ static int sd_app_close(void)
 /* the app's read is off the card with nothing read ahead (the screen's turn, another card call): its next take opens
  * it again and waits a stream's start for its block */
 static int sd_app_cold(void) { return sda.mode == SDS_READ && sds.mode != SDS_READ && !sd_ahead_kept(); }
-/* a run of n sectors from sector on (n 0: to the card's end) */
-static int sd_app_open_run(uint32_t sector, uint32_t n)
+/* a run of n sectors from sector on, its blocks tagged tag */
+static int sd_app_open_run(uint32_t sector, uint32_t n, uint32_t tag)
 {
     int rc;
     sd_app_close();
     if (sd.state != 1 || !sd.dma)          /* (only where the start proved SPI1's DMA reads) */
         return SD_E_STATE;
-    if (sector >= sd.sectors || n > sd.sectors - sector)
+    if (!n || sector >= sd.sectors || n > sd.sectors - sector)
         return SD_E_RANGE;
     sda.mode = SDS_READ;
     sd_ahead_drop();
-    sda.next = sector;
-    sda.planned = n != 0;
-    sda.left = n;
+    sda_r[0].next = sector;
+    sda_r[0].left = n;
+    sda_r[0].tag = tag;
+    sda.nrun = 1;
     sda.waiting = 0;
     rc = sd_app_open();
     if (rc)
         sda.mode = SDS_NONE;
     return rc;
 }
+/* blocks of the run being taken that are still to take; whether a run is chained after it */
+static uint32_t sd_app_left(void) { return sda.mode == SDS_READ ? sda_r[0].left : 0u; }
+static int sd_app_chained(void) { return sda.mode == SDS_READ && sda.nrun > 1u; }
+/* a run chained after the open one (another tag): the read-ahead's interrupt starts it at the first's end, no call
+ * of the main loop's between. 0, SD_E_BUSY (one chained already), SD_E_STATE, SD_E_RANGE */
+static int sd_app_chain(uint32_t sector, uint32_t n, uint32_t tag)
+{
+    if (sda.mode != SDS_READ || sd.state != 1 || !sd_ahead_can())
+        return SD_E_STATE;
+    if (sda.nrun >= SDA_RUNS)
+        return SD_E_BUSY;
+    if (!n || sector >= sd.sectors || n > sd.sectors - sector)
+        return SD_E_RANGE;
+    for (uint32_t i = 0; i < sda.nrun; i++)
+        if (sda_r[i].tag == tag)
+            return SD_E_RANGE;
+    sda_r[sda.nrun].next = sector;
+    sda_r[sda.nrun].left = n;
+    sda_r[sda.nrun].tag = tag;
+    sda.nrun++;
+    sd_app_arm();                          /* (off the card for the screen's turn: sd_app_open chains it) */
+    return 0;
+}
+/* the open run n sectors longer (nothing chained): the card's read goes on where it stood, no new start */
+static int sd_app_more(uint32_t n)
+{
+    if (sda.mode != SDS_READ || sda.nrun != 1u || !sd_ahead_can())
+        return SD_E_STATE;
+    if (!n || n > sd.sectors - sda_r[0].next - sda_r[0].left)
+        return SD_E_RANGE;
+    sda_r[0].left += n;
+    if (sds.mode == SDS_READ)
+        (void)sd_ahead_more(n);
+    return 0;
+}
 static int sd_app_got(void)                /* a block in */
 {
     sda.waiting = 0;
     sd.stepped = 0;
     sds.next++;
-    sda.next++;
-    if (sda.planned)
-        sda.left--;
+    sda_r[0].next++;
+    sda_r[0].left--;
     return 0;
+}
+/* the oldest block read ahead into p, no waiting: 0, SD_E_BUSY (none in), SD_E_RANGE (the runs read), else one for
+ * sd_app_next to end the read on (a damaged block stays in its slot). SPI1's or TIMER5's interrupt, or with them
+ * kept from it (rec_card.c rcd.lock) */
+static int sd_app_take(uint8_t *p, uint32_t *tag)
+{
+    int rc;
+    if (sda.mode != SDS_READ)
+        return SD_E_STATE;
+    if (!sda_r[0].left && sda.nrun > 1u)
+        sd_app_shift();
+    if (!sda_r[0].left)
+        return SD_E_RANGE;
+    if (sds.mode != SDS_READ && !sd_ahead_kept())
+        return SD_E_BUSY;                  /* (off the card for the screen's turn: sd_app_resume's) */
+    sd_app_arm();
+    if ((rc = sd_ahead_take(p, tag, 1)) != 0)
+        return rc;
+    if (*tag != sda_r[0].tag && sda.nrun > 1u)
+        sd_app_shift();
+    return sd_app_got();
+}
+/* the app's read opened again on the card after the screen's turn: 1 opened, 0 open already or nothing more to
+ * read, < 0 failed */
+static int sd_app_resume(void)
+{
+    if (sda.mode != SDS_READ || sds.mode == SDS_READ)
+        return 0;
+    if (sd_app_open())
+        return -1;
+    return sds.mode == SDS_READ;           /* (0: every block owed is in the slots, nothing to start) */
 }
 static int sd_app_bad(int rc)              /* a block damaged or refused: the stream ended (the block read again at the
                                             * next call), a step slower after a second in a row */
@@ -934,11 +1036,14 @@ static int sd_app_bad(int rc)              /* a block damaged or refused: the st
     sd_bus_release();
     return rc;
 }
-static int sd_app_ahead(uint8_t *p, uint32_t t0, uint32_t wait_us)
+static int sd_app_ahead(uint8_t *p, uint32_t t0, uint32_t wait_us, uint32_t *tag)
 {
     int rc;
     do {
-        rc = sd_ahead_take(p);
+        sd_app_arm();
+        rc = sd_ahead_take(p, tag, 0);
+        if ((!rc || rc == SD_E_CRC) && *tag != sda_r[0].tag && sda.nrun > 1u)
+            sd_app_shift();                /* (the chained run's first block) */
         if (!rc)
             return sd_app_got();
         if (rc == SD_E_CRC)
@@ -952,7 +1057,7 @@ static int sd_app_ahead(uint8_t *p, uint32_t t0, uint32_t wait_us)
 }
 /* the run's next block into buf (512 bytes, 4-aligned main RAM if the engine is off), waiting wait_us at most:
  * 0, SD_E_BUSY (not in yet), SD_E_RANGE (the run read), else the read is over */
-static int sd_app_next(void *buf, uint32_t wait_us)
+static int sd_app_next(void *buf, uint32_t wait_us, uint32_t *tag)
 {
     uint32_t t0 = SD_TICKS();
     uint8_t t;
@@ -961,8 +1066,11 @@ static int sd_app_next(void *buf, uint32_t wait_us)
         return SD_E_STATE;
     if (sd.state != 1)
         return sd_app_fail(SD_E_STATE);
-    if (sda.next >= sd.sectors || (sda.planned && !sda.left))
+    if (!sda_r[0].left && sda.nrun > 1u)
+        sd_app_shift();
+    if (!sda_r[0].left)
         return SD_E_RANGE;
+    *tag = sda_r[0].tag;
     if (sds.mode != SDS_READ && (rc = sd_app_open()) != 0)
         return sd_app_fail(rc);
     if (!sda.waiting) {
@@ -970,7 +1078,7 @@ static int sd_app_next(void *buf, uint32_t wait_us)
         sda.t0 = plat_ms();
     }
     if (sd_ahead_on())
-        return sd_app_ahead((uint8_t *)buf, t0, wait_us);
+        return sd_app_ahead((uint8_t *)buf, t0, wait_us, tag);
     do {
         t = fm1_sd_xfer(0xFFu);
         if (t == 0xFEu) {

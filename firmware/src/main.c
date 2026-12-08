@@ -52,6 +52,9 @@ void fm1_timer5_irq(void)
     uint32_t t0 = fm1_ticks(), usb_due = sub == 0u;
     fm1_timer5_ack();
     melodee_dbg.timer_irqs++;
+#if MELODEE_CARD_RINGS
+    if (!(melodee_dbg.timer_irqs & 7u)) rcd_kick();   /* (a card kit's rings filled from here too: rec_card.c rcd_pump) */
+#endif
     AP_START(input_start);fm1_input_tick();
     if(melodee_dbg.in_audio){AP_END(AP_INPUT,input_start);}
 #if BOARD_SMK37

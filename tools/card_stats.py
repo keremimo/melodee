@@ -45,7 +45,9 @@ with mido.open_input(name_in) as i, mido.open_output(name_out) as o:
                 out['underruns'] = {'pad_mid': u & 15, 'key_mid': u >> 4 & 15, 'dry': u >> 8 & 15,
                                     'pad_head': u >> 16 & 15, 'key_head': u >> 20 & 15, 'first_wait': u >> 24 & 15}
                 out['slots_unwritten'] = out['irq_stale'] >> 16; out['irq_stale'] &= 0xFFFF
-                if 'gap_stages' in out: out['gap_stages'] = '%d -> %d' % (out['gap_stages'] >> 8, out['gap_stages'] & 255)
+                if 'gap_stages' in out:
+                    out['gap_audio_pct'] = (out['gap_stages'] >> 16) * 100 // 256   # (the audio's share when the longest wait ended)
+                    out['gap_stages'] = '%d -> %d' % (out['gap_stages'] >> 8 & 255, out['gap_stages'] & 255)
                 print(json.dumps(out))
                 raise SystemExit(0)
         time.sleep(.005)

@@ -223,8 +223,12 @@ static uint32_t palette_to_stored(uint32_t i) { return UI_PAL_TAG + i % NPALETTE
 static inline uint16_t swap16(uint32_t c) { return (uint16_t)(((c >> 8) & 0xFFu) | ((c & 0xFFu) << 8)); }
 
 /* ------------------------------------------------------------ canvas --- */
+#ifndef LCD_DUE
+#define LCD_DUE() ((void)0)                  /* (a build without lcd.c: a host tool's canvas) */
+#endif
 static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
 {
+    LCD_DUE();
     uint32_t i, n;
     uint16_t s = swap16(bg);
     GFX_HOOK_LIMIT(w,h);
@@ -317,6 +321,7 @@ static uint32_t df_find(uint32_t x, uint32_t y)        /* the canvas's place (DF
 }
 static void df_hash(void)                               /* the canvas's bands, then its blocks, into df_now */
 {
+    LCD_DUE();
     uint32_t nb = (cv_h + DF_BAND - 1u) / DF_BAND, nk = (cv_w + DF_BLK - 1u) / DF_BLK, r, k, i, band = 2166136261u;
     uint32_t blk[DF_NK];
     for (k = 0; k < nk; k++)
@@ -637,6 +642,7 @@ static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 {
     int32_t x1 = x + w, y1 = y + h + cv_oy, i;
     uint16_t sc = swap16(c);
+    LCD_DUE();
     y += cv_oy;                             /* clipped once, then filled row by row */
     if (x < 0)
         x = 0;
@@ -662,6 +668,7 @@ static void cv_frame(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 
 static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
 {
+    LCD_DUE();
     int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
     int32_t dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
     int32_t err = dx + dy, guard = 2000;
@@ -704,6 +711,7 @@ static uint32_t rr_cov(int32_t r, int32_t i, int32_t j)
  * behind it): the flat look's cards, panels, rows, bars and buttons */
 static void cv_rrect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t c, uint16_t under)
 {
+    LCD_DUE();
     int32_t i, j;
     if(!cv_top)GFX_HOOK_CELL(x, y + cv_oy, x + w, y + h + cv_oy);   /* (the lint: what is drawn on it stays inside it) */
     if (r > w / 2) r = w / 2;
@@ -731,6 +739,7 @@ static void cv_rrect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint
 static uint16_t mix565(uint16_t bg, uint16_t fg, uint32_t a);
 static void cv_disc(int32_t cx, int32_t cy, int32_t d, uint16_t c, int ring)
 {
+    LCD_DUE();
     int32_t qx = cx * 8 + ((d & 1) ? 4 : 0), qy = (cy + cv_oy) * 8 + ((d & 1) ? 4 : 0), r = d * 4, ri = r - 8, x, y;
     for (y = cy + cv_oy - d / 2 - 1; y <= cy + cv_oy + d / 2 + 1; y++)
         for (x = cx - d / 2 - 1; x <= cx + d / 2 + 1; x++) {
@@ -753,6 +762,7 @@ static void cv_ring(int32_t cx, int32_t cy, int32_t d, uint16_t c) { cv_disc(cx,
  * smooth trace drawn a column at a time (Stage's waveform, docs/design) */
 static void cv_vspan_aa(int32_t x, int32_t a, int32_t b, uint16_t c)
 {
+    LCD_DUE();
     int32_t lo = a < b ? a : b, hi = (a < b ? b : a) + 32, y;
     if ((uint32_t)x >= cv_w)
         return;
@@ -767,6 +777,7 @@ static void cv_vspan_aa(int32_t x, int32_t a, int32_t b, uint16_t c)
 /* a 1 px dashed outline, 3 on, 2 off (a pattern waiting: the design's dashed chip), its corners rounded (r) and solid */
 static void cv_dashed(int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint16_t c)
 {
+    LCD_DUE();
     int32_t i;
     for (i = r; i < w - r; i++)
         if ((i - r) % 5 < 3) { cv_pset(x + i, y, c); cv_pset(x + i, y + h - 1, c); }
@@ -854,6 +865,7 @@ static void cv_alpha(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t
 {
     uint32_t k = 0, gx, gy;
     y += cv_oy;
+    LCD_DUE();
     for (gy = 0; gy < h; gy++) {
         int32_t py = y + (int32_t)gy;
         uint16_t *row;
@@ -895,6 +907,7 @@ static void hc_lut(const uint8_t *hc, uint16_t *lut)
 static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *d, const uint8_t *hc,
                         const uint16_t *lut, const uint16_t *rv)
 {
+    LCD_DUE();
     uint32_t gy, v = 0, run = 0, acc = 0, nb = 0;
     y += cv_oy;
     for (gy = 0; gy < h; gy++) {
@@ -948,6 +961,7 @@ static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
  * (x, y); ink c (byte-swapped; cv_over: over the canvas) */
 static void cv_pix(int32_t x, int32_t y, uint32_t w, uint32_t h, uint32_t s, const uint8_t *d, uint16_t c)
 {
+    LCD_DUE();
     uint32_t k = 0, gx, gy, j;
     y += cv_oy;
     for (gy = 0; gy < h; gy++) {

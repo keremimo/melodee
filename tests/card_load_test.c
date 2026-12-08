@@ -14,11 +14,21 @@ static uint32_t hs_now(void) { return sim_us; }
 #define RCD_HOST_STREAM 1
 #define RCD_US() sim_us
 #define CARD_COST(us) sim_cost(us)
+#define RCD_IDLE() sim_cost(100u)             /* (a start's first block waited for: the clock on, the interrupts with it) */
+static void hs_irq(void);
 #define CARD_OPEN_US card_open_us
 #define CARD_BLOCK_US card_block_us
 #define CARD_SPIKE_N card_spike_n
 #define CARD_SPIKE_US card_spike_us
 #define CARD_CRC_N card_crc_n
+#define CARD_STEAL_US card_steal_us
+#ifndef STEAL0
+#define STEAL0 0u
+#endif
+static uint32_t card_steal_us = STEAL0;         /* (the audio's share of the main loop's steps: off but where set) */
+#define CARD_SLOW_N card_slow_n
+#define CARD_SLOW_US card_slow_us
+static uint32_t card_slow_n, card_slow_us;      /* (a stream's start slow every card_slow_n: off but where set) */
 static uint32_t card_crc_n = 700u;           /* (a damaged block every 700: the FM-1 saw 0-3 a run) */
 static uint32_t card_open_us = 1200u, card_block_us = 400u, card_spike_n = 300u, card_spike_us = 10000u;
 #define CARD_RING_LIB 1
@@ -79,6 +89,8 @@ static void sim_cost(uint32_t us)
         fm1_ms = sim_us / 1000u;
         sim_block();
         blk_at += (uint64_t)CTL * 1000000u;
+        hs_irq();                                /* (the card's blocks given to their rings, the next runs chained:
+                                                  * rec_card.c rcd_pump, whatever the main loop is at) */
     }
     sim_us = to;
     fm1_ms = sim_us / 1000u;
@@ -92,7 +104,12 @@ static void sim_pass(const uint16_t *mix_ms, uint32_t n)
 {
     uint32_t s = mix_ms[rnd(n)] * 1000u + rnd(1000u);
     if (s > stall_max) stall_max = s;
-    if (lend_on) hs_lend();                     /* (the screen drew meanwhile: lcd.c sd_bus_lend ended the card's side) */
+    /* (the screen drew meanwhile: lcd.c sd_bus_lend ended the card's side. One pass in three: the FM-1's trace
+     * 2026-12-08 showed the bus lent before about one service in four; the other stalls are the audio's, the card's
+     * read left open and its blocks given to the rings in the interrupts, rec_card.c rcd_pump) */
+    static uint32_t lcg3 = 4242u;
+    lcg3 = lcg3 * 1664525u + 1013904223u;
+    if (lend_on && (lcg3 >> 8) % 3u == 0u) hs_lend();
     sim_cost(s);
     rcd_poll(sim_us / 1000u);
 }
@@ -275,6 +292,27 @@ int main(void)
             snprintf(what, sizeof what, "%s: every hit whole", L[i].name);
             if (L[i].mix == CALM) check(what, bad == 0u);
         }
+    }
+    {                                             /* a card slow to start a stream now and then (3-6 ms where ~1 ms
+                                                  * is its usual): the FM-1 2026-12-08, patterns playing, four long
+                                                  * pads sounding, one's ring not fed for 113-171 ms. A start's first
+                                                  * block waited for only RCD_WAIT_US, each was left for the next
+                                                  * ring's, that one left the same way */
+        static const uint16_t SYN[] = {3, 3, 5, 8, 12, 12, 15, 20};
+        static const scen_t W[] = {
+            {"slow starts: four long, 8ths, synth patterns' loop", 250u, 24u, 4u, 0u, SYN, 8u},
+            {"slow starts: eight long, 16ths, synth patterns' loop", 125u, 48u, 8u, 0u, SYN, 8u},
+        };
+        static const uint16_t US[] = {3000u, 6000u};
+        for (uint32_t j = 0; j < 2u; j++)
+            for (uint32_t i = 0; i < 2u; i++) {
+                char what[120];
+                card_slow_n = 5u; card_slow_us = US[j]; lend_on = 1;
+                uint32_t bad = scen_run(&W[i], 7.0);
+                card_slow_n = 0;
+                snprintf(what, sizeof what, "%s, one start in five %u ms late: every hit whole", W[i].name, US[j] / 1000u);
+                check(what, bad == 0u);
+            }
     }
     {                                             /* the channels queued two to a job and joined in the engine's post
                                                   * (drum_real.c drk_batch): the block's bits those of one render */

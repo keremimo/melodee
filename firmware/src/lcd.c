@@ -39,7 +39,11 @@ static void sd_bus_lend(void);
 #define LCD_BAND 4096u
 static uint8_t lcd_svc_on;
 static void lcd_svc(void);
+static void lcd_due(void);
+#define LCD_DUE() do { if (lcd_svc_on) lcd_due(); } while (0)   /* (gfx.c: the rings served inside a canvas's drawing,
+                                    * once a few ms have gone by without a blit) */
 #else
+#define LCD_DUE() ((void)0)
 #define LCD_SD_PARK() ((void)0)
 #define LCD_SD_LEND() ((void)0)
 #endif
@@ -74,6 +78,8 @@ static void lcd_data(const void *p, uint32_t n)
 
 static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
 {
+    LCD_DUE();                     /* (a run of small fills and blits, none a band long: the card's rings served
+                                    * between them too; 17-37 ms went by without, 2026-12-08) */
     lcd_sync();
     lcd_small[0] = (uint8_t)(x0 >> 8);
     lcd_small[1] = (uint8_t)x0;

@@ -192,7 +192,7 @@ static void fm1_irq_on(void) {}
  * half at | 0x8000: a fragmented file), each block CARD_BLOCK_US, a stream opened CARD_OPEN_US, now and then the card
  * busy inside itself (CARD_SPIKE_US every CARD_SPIKE_N blocks) */
 enum { SD_E_CRC = -5, SD_E_READ = -6, SD_E_RANGE = -8, SD_E_BUSY = -11 };
-static uint32_t hs_n0[NFILE], hs_lba, hs_left, hs_open, hs_blocks, hs_lent, hs_reopens, hs_have, hs_fetch, hs_next_us;
+static uint32_t hs_n0[NFILE], hs_open, hs_blocks, hs_lent, hs_reopens, hs_have, hs_fetch, hs_next_us;
 static uint32_t hs_counts[5];
 static uint32_t hs_now(void);
 static void rck_host_map(FIL *f, uint32_t *lba, uint32_t *n, uint32_t *nrun)
@@ -203,27 +203,103 @@ static void rck_host_map(FIL *f, uint32_t *lba, uint32_t *n, uint32_t *nrun)
     if (h) { lba[*nrun] = (uint32_t)(f->k + 1) << 16; n[(*nrun)++] = h; }
     lba[*nrun] = ((uint32_t)(f->k + 1) << 16) | 0x8000u; n[(*nrun)++] = sec - h;
 }
+/* the main loop beside heavy synths: the audio's interrupt takes the processor for most of each block, so every step
+ * the loop itself makes for the card (a stream ended, one opened, a block found in) comes up to CARD_STEAL_US late */
+#ifndef STEAL_ONCE
+#define STEAL_ONCE 0
+#endif
+#ifdef CARD_STEAL_US
+static uint32_t hs_lcg = 99u;
+static void hs_steal(void)
+{
+    if (!CARD_STEAL_US) return;
+    hs_lcg = hs_lcg * 1664525u + 1013904223u;
+    CARD_COST((hs_lcg >> 8) % CARD_STEAL_US);
+}
+#else
+#define hs_steal() ((void)0)
+#endif
 /* the read-ahead (sd_ahead.h): while the stream is open on the bus, a block lands every CARD_BLOCK_US (the card's own
- * stalls added) into SD_AHEAD_N slots; the first CARD_OPEN_US * 3/4 after CMD18 */
+ * stalls added) into SD_AHEAD_N slots, each tagged with its run; the first CARD_OPEN_US * 3/4 after CMD18. A run
+ * chained after the one read (sd_app_chain) starts by itself at the first's end, in the card's own time: no step of
+ * the main loop's, so nothing of hs_steal's */
+#define HS_RUNS 4u                               /* (sd.c SDA_RUNS: the run taken and three chained) */
+static struct { uint32_t lba, left, tag, toread, rl; } hs_r[HS_RUNS];   /* a run: its next sector to take, blocks to take,
+                                                  * its tag, blocks the card has still to read, the next it reads */
+static struct { uint32_t lba, tag; } hs_slot[4];
+static uint32_t hs_nrun, hs_cur, hs_s0;
+static uint32_t hs_start_us(void)
+{
+    uint32_t us = CARD_OPEN_US * 3u / 4u;
+#ifdef CARD_SLOW_N
+    static uint32_t starts;
+    if (CARD_SLOW_N && ++starts % CARD_SLOW_N == 0u) us += CARD_SLOW_US;   /* (a start the card takes long over) */
+#endif
+    return us;
+}
 static void hs_advance(void)
 {
-    while (hs_fetch && hs_have < 4u && hs_have < hs_left && hs_next_us <= hs_now()) {
-        hs_have++;
-        hs_next_us += CARD_BLOCK_US + (CARD_SPIKE_N && ++hs_blocks % CARD_SPIKE_N == 0u ? CARD_SPIKE_US : 0u);
+    while (hs_fetch && hs_next_us <= hs_now()) {
+        if (hs_have >= 4u) { hs_next_us = hs_now(); break; }   /* (slots full: the interrupt waits) */
+        if (hs_r[hs_cur].toread) {
+            hs_slot[(hs_s0 + hs_have) % 4u].lba = hs_r[hs_cur].rl++;
+            hs_slot[(hs_s0 + hs_have) % 4u].tag = hs_r[hs_cur].tag;
+            hs_r[hs_cur].toread--;
+            hs_have++;
+            hs_next_us += CARD_BLOCK_US + (CARD_SPIKE_N && ++hs_blocks % CARD_SPIKE_N == 0u ? CARD_SPIKE_US : 0u);
+        } else if (hs_cur + 1u < hs_nrun) {
+            hs_cur++;                            /* (the chained run: stopped, started, in the interrupt) */
+            hs_next_us += CARD_OPEN_US / 4u + hs_start_us();
+            hs_counts[2]++;
+        } else
+            break;                               /* (the planned run read: the card waits for a plan) */
     }
-    if (hs_fetch && (hs_have >= 4u || hs_have >= hs_left) && hs_next_us < hs_now())
-        hs_next_us = hs_now();                   /* (slots full: the interrupt waits) */
 }
 static void hs_cmd18(void)
 {
     CARD_COST(CARD_OPEN_US / 4u);                /* (CMD18 sent; its first block comes later) */
     hs_fetch = 1;
-    hs_next_us = hs_now() + CARD_OPEN_US * 3u / 4u;
+    for (hs_cur = 0; hs_cur + 1u < hs_nrun && !hs_r[hs_cur].toread; hs_cur++)
+        ;
+    hs_next_us = hs_now() + hs_start_us();
 }
-static int sd_app_open_run(uint32_t lba, uint32_t n)
+static int sd_app_close(void)
 {
-    hs_lba = lba; hs_left = n; hs_open = 1; hs_have = 0; hs_lent = 0;
+    if (hs_open) hs_steal();
+    hs_open = hs_fetch = hs_have = hs_nrun = hs_cur = 0;
+    return 0;
+}
+static int sd_app_open_run(uint32_t lba, uint32_t n, uint32_t tag)
+{
+    sd_app_close();
+    hs_r[0].lba = hs_r[0].rl = lba; hs_r[0].left = hs_r[0].toread = n; hs_r[0].tag = tag;
+    hs_nrun = 1; hs_open = 1; hs_lent = 0; hs_s0 = 0;
+    hs_steal();
     hs_cmd18();
+    return 0;
+}
+static uint32_t sd_app_left(void) { return hs_open ? hs_r[0].left : 0u; }
+static int sd_app_chained(void) { return hs_open && hs_nrun > 1u; }
+static int sd_app_chain(uint32_t lba, uint32_t n, uint32_t tag)
+{
+    if (!hs_open) return -1;
+    if (hs_nrun >= HS_RUNS) return SD_E_BUSY;
+    if (!n) return SD_E_RANGE;
+    for (uint32_t i = 0; i < hs_nrun; i++)
+        if (hs_r[i].tag == tag) return SD_E_RANGE;
+    hs_advance();
+    hs_r[hs_nrun].lba = hs_r[hs_nrun].rl = lba; hs_r[hs_nrun].left = hs_r[hs_nrun].toread = n; hs_r[hs_nrun].tag = tag;
+    hs_nrun++;
+    if (hs_fetch && hs_cur + 2u == hs_nrun && !hs_r[hs_cur].toread && hs_next_us < hs_now())
+        hs_next_us = hs_now();                   /* (the card waited: now) */
+    return 0;
+}
+static int sd_app_more(uint32_t n)
+{
+    if (!hs_open || hs_nrun != 1u) return -1;
+    hs_advance();
+    if (hs_fetch && !hs_r[0].toread && hs_next_us < hs_now() + CARD_BLOCK_US) hs_next_us = hs_now() + CARD_BLOCK_US;
+    hs_r[0].left += n; hs_r[0].toread += n;
     return 0;
 }
 static void hs_lend(void)                        /* (lcd.c sd_bus_lend: the card's side ended, the slots kept) */
@@ -233,35 +309,83 @@ static void hs_lend(void)                        /* (lcd.c sd_bus_lend: the card
     hs_fetch = 0;
     hs_lent = 1;
 }
-static int sd_app_close(void) { hs_open = hs_fetch = hs_have = 0; return 0; }
 static int sd_app_cold(void) { return hs_open && hs_lent && !hs_have; }
-static int sd_app_next(void *buf, uint32_t wait_us)
+static uint32_t hs_crc_n;
+static void hs_shift(void)
+{
+    for (uint32_t i = 1; i < hs_nrun; i++) hs_r[i - 1u] = hs_r[i];
+    hs_nrun--;
+    if (hs_cur) hs_cur--;
+}
+static int hs_owed(void)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < hs_nrun; i++) n += hs_r[i].toread;
+    return n != 0;
+}
+static int sd_app_resume(void)                   /* (opened again after the screen's turn, past the kept) */
+{
+    if (!hs_open || !hs_lent || !hs_owed()) return 0;
+    hs_lent = 0; hs_reopens++; hs_steal(); hs_cmd18();
+    return 1;
+}
+static int hs_give(void *buf, uint32_t *tag);
+static int sd_app_take(uint8_t *buf, uint32_t *tag)   /* (the interrupt's: no waiting, no opening) */
 {
     if (!hs_open) return -1;
-    if (!hs_left) return SD_E_RANGE;
-    if (hs_lent && hs_have < hs_left) { hs_lent = 0; hs_reopens++; hs_cmd18(); }   /* (opened again past the kept) */
+    if (!hs_r[0].left && hs_nrun > 1u) hs_shift();
+    if (!hs_r[0].left) return SD_E_RANGE;
+    hs_advance();
+    if (!hs_have) return SD_E_BUSY;
+#ifdef CARD_CRC_N
+    if (CARD_CRC_N && (hs_crc_n + 1u) % CARD_CRC_N == 0u) return SD_E_CRC;   /* (left in its slot: sd_app_next's) */
+    hs_crc_n++;
+#endif
+    return hs_give(buf, tag);
+}
+static int sd_app_next(void *buf, uint32_t wait_us, uint32_t *tag)
+{
+    if (!hs_open) return -1;
+    if (!hs_r[0].left && hs_nrun > 1u) hs_shift();
+    if (!hs_r[0].left) return SD_E_RANGE;
+    *tag = hs_r[0].tag;
+    uint32_t hs_owed = 0;
+    for (uint32_t i = 0; i < hs_nrun; i++) hs_owed += hs_r[i].toread;
+    if (hs_lent && hs_owed) {   /* (opened again past the kept) */
+        hs_lent = 0; hs_reopens++; hs_steal(); hs_cmd18();
+    }
     hs_advance();
     if (!hs_have) {
         uint32_t t = hs_now(), until = hs_next_us < t + wait_us ? hs_next_us : t + wait_us;
-        if (until > t) CARD_COST(until - t);
+        if (until > t) { CARD_COST(until - t); if (!STEAL_ONCE) hs_steal(); }
         hs_advance();
         if (!hs_have) { hs_counts[3]++; return SD_E_BUSY; }
     }
 #ifdef CARD_CRC_N
-    static uint32_t crc_n;
-    if (CARD_CRC_N && ++crc_n % CARD_CRC_N == 0u) { hs_fetch = hs_have = 0; return SD_E_CRC; }   /* (a damaged block:
-                                                  * sd.c ends the stream, the slots dropped) */
+    if (CARD_CRC_N && ++hs_crc_n % CARD_CRC_N == 0u) { hs_fetch = hs_have = 0; return SD_E_CRC; }   /* (a damaged block:
+                                                  * sd.c ends the stream, the slots dropped; the app closes it) */
 #endif
-    uint32_t k = (hs_lba >> 16) - 1u, o = hs_lba & 0xFFFFu, sec = o & 0x8000u ? hs_n0[k] + (o & 0x7FFFu) : o, at = sec * 512u;
+    return hs_give(buf, tag);
+}
+static int hs_give(void *buf, uint32_t *tag)
+{
+    uint32_t lba = hs_slot[hs_s0].lba;
+    *tag = hs_slot[hs_s0].tag;
+    if (*tag != hs_r[0].tag && hs_nrun > 1u) hs_shift();
+    hs_s0 = (hs_s0 + 1u) % 4u;
+    uint32_t k = (lba >> 16) - 1u, o = lba & 0xFFFFu, sec = o & 0x8000u ? hs_n0[k] + (o & 0x7FFFu) : o, at = sec * 512u;
     memset(buf, 0, 512);
     if (at < fs[k].size) memcpy(buf, fs[k].d + at, fs[k].size - at < 512u ? fs[k].size - at : 512u);
-    hs_have--; hs_lba++; hs_left--;
+    hs_have--; hs_r[0].lba++; hs_r[0].left--;
     hs_counts[1]++;
     return 0;
 }
 static void sd_ahead_counts(uint32_t *c) { memcpy(c, hs_counts, sizeof hs_counts); }
 #endif
 #include "../firmware/src/rec_card.c"
+#ifdef RCD_HOST_STREAM
+static void hs_irq(void) { if (rcd.sk) rcd_pump_irq(); }   /* (SPI1's and TIMER5's interrupts: card_load_test.c sim_cost) */
+#endif
 
 static int fails;
 static void check(const char *s, int ok) { printf("CARD RING: %-90s %s\n", s, ok ? "ok" : "FAIL"); fails += !ok; }
