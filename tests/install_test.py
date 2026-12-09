@@ -7,7 +7,8 @@ The fake device is the one in web/test_web.mjs: identity on the handshake,
 then "device asks, host answers" reads of the logical image. Run from the repo root:
   python3 tests/install_test.py
 Also checks logical_image/product_of against web/fm1pkg.js (needs node and
-build/melodee.fwsc, skipped otherwise)."""
+build/melodee.fwsc, skipped otherwise), and the SMK-37 identities (Pro, Elite, MKE-P37), port names, loaders and
+the 20 / 36 block deinterleave (the stock SMK-37 Pro V016 from a directory named by SMK_STOCK_DIR, skipped when unset)."""
 import io
 import queue
 import shutil
@@ -153,6 +154,32 @@ def package(product="FM-1_900", marker=True, size=0x2000):
 TMP = Path(tempfile.mkdtemp(prefix="melodee-install-"))
 
 
+def package_crc(product="FM-1_900", size=0x3000, blocks=20, seed=7):
+    """a package with a valid header and file list (one file, flash.bin: 0x400 to the end), as fm1pkg_make writes,
+    in `blocks` interleave blocks (the stock SMK-37 Pro V016: 36)"""
+    img = bytearray((i * seed) & 0xFF for i in range(size))
+    img[0x1800:0x1800 + 16] = I.LOADER_MARK
+    data = bytes(img[0x400:])
+    e = bytearray(0x50)
+    e[0:16] = bytes(4) + I._crc16(data).to_bytes(2, "little") + bytes(2) + \
+        (0x400).to_bytes(4, "little") + len(data).to_bytes(4, "little")
+    e[0x40:0x49] = b"flash.bin"
+    lst = I._dec(bytes(e))
+    hdr = bytearray(0x40)
+    hdr[4:8] = size.to_bytes(4, "little")
+    hdr[8:10] = (1).to_bytes(2, "little")
+    hdr[2:4] = I._crc16(lst).to_bytes(2, "little")
+    hdr[0:2] = I._crc16(bytes(hdr[2:0x40])).to_bytes(2, "little")
+    img[0:0x40] = I._dec(bytes(hdr))
+    img[0x40:0x90] = lst
+    raw = bytearray()
+    for i in range(blocks):
+        m = (ord(product[i]) + i + 1) & 0xFF if i < len(product) else 0x7D
+        raw += img[i * I.KEEP:(i + 1) * I.KEEP] + bytes([m])
+    raw += img[blocks * I.KEEP:]
+    return bytes(raw)
+
+
 def pkgfile(name, raw):
     p = TMP / name
     p.write_bytes(raw)
@@ -240,6 +267,9 @@ def errors():
     dev = FakeFM1(image, identity="XY-9_001", name="usb-midi")
     rc, out, err = cli([p, "--yes"], dev)
     ok(rc == 6 and dev.upgrades == 0, "another model -> exit 6, nothing sent")
+    dev = FakeFM1(image, identity="ota-SMK-37 Pro_900", name="Melodee Update")
+    rc, out, err = cli([p, "--yes"], dev)
+    ok(rc == 6 and dev.upgrades == 0, "FM-1 package on an SMK in update mode -> exit 6 (wrong model), nothing sent")
 
     class Stuck(FakeFM1):          # the loader never shows up
         def boot(self, identity, name):
@@ -326,10 +356,113 @@ def official():
     ok(rc == 2 and "official V15" in err and dev.sent == [], "a modified V15 is still refused (no MIDI)")
 
 
+def smk():
+    """SMK-37 Pro: identities, port names, the 36-block stock package, the SMK install path"""
+    ok(I.PORT_RE.search("SMK-37 Pro Midi") and I.PORT_RE.search("FM-1") and not I.PORT_RE.search("IAC Driver Bus 1"),
+       "port names: SMK-37 Pro ports probed, FM-1 too, other gear not")
+    ident = I.parse_identity(b"\xF0" + I.pack7(bytes([0, 0x59, 0x11, 0, 0, 0]) + b"SMK-37 Pro_016" + bytes(14)) + b"\xF7")
+    ok(ident and ident.model == "SMK-37 Pro" and ident.version == 16 and I.model_of("ota-SMK-37 Pro_900") == "SMK-37 Pro",
+       "identity SMK-37 Pro_016 parses (model SMK-37 Pro, the space kept)")
+    raw36 = package_crc("SMK-37 Pro_900", blocks=36)
+    image36 = I.deinterleave(raw36)
+    ok(I.block_count(raw36) == 36 and len(image36) == len(raw36) - 36 and I.files_ok(image36)
+       and I.product_of(raw36) == "SMK-37 Pro_900", "36 blocks (synthetic): detected, logical image valid")
+    ok(not I.files_ok(I.logical_image(raw36)), "... a fixed 20-block deinterleave of it fails the CRCs")
+    for seed in range(1, 256):                  # a 20-block package with 0x7D at the 21st marker by chance
+        raw = package_crc("FM-1_900", seed=seed)
+        if raw[20 * I.BLK + I.KEEP] == 0x7D:
+            break
+    image = I.deinterleave(raw)
+    ok(I.block_count(raw) > 20 and image == I.logical_image(raw) and I.files_ok(image),
+       f"20 blocks with a 0x7D data byte at the 21st marker (seed {seed}): falls back to 20")
+    raw = package("FM-1_900")
+    ok(I.deinterleave(raw) == I.logical_image(raw), "a plain 20-block package: deinterleave == logical_image")
+
+    p = pkgfile("smk.fwsc", package("SMK-37 Pro_900"))
+    image = I.logical_image(package("SMK-37 Pro_900"))
+    dev = FakeFM1(image, identity="SMK-37 Pro_016", name="SMK-37 Pro Midi", after_write="SMK-37 Pro_900",
+                  loader="ota-SMK-37 Pro_900")
+    rc, out, err = cli([p, "--yes"], dev)
+    ok(rc == 0 and dev.bad == 0 and dev.upgrades == 2 and "SMK-37 Pro_900" in out,
+       "install on an SMK-37 Pro: running -> loader -> SMK-37 Pro_900")
+    dev = FakeFM1(image, identity="ota-SMK-37 Pro_900", name="Melodee Update", after_write="SMK-37 Pro_900")
+    rc, out, err = cli([p, "--yes"], dev)
+    ok(rc == 0 and dev.upgrades == 1, "SMK-37 Pro in Melodee's update mode -> finishes the write")
+    dev = FakeFM1(image, identity="SMK-37 Pro_016", name="SMK-37 Pro Midi")
+    rc, out, err = cli([pkgfile("fm1.fwsc", package("FM-1_900")), "--yes"], dev)
+    ok(rc == 6 and dev.upgrades == 0, "FM-1 package on an SMK-37 Pro -> exit 6 (wrong model), nothing sent")
+    dev = FakeFM1(image, identity="FM-1_015", name="FM-1")
+    rc, out, err = cli([p, "--yes"], dev)
+    ok(rc == 6 and dev.upgrades == 0, "SMK-37 Pro package on an FM-1 -> exit 6, nothing sent")
+
+    import os                                     # the stock package (outside this repo; read only)
+    v016 = Path(os.environ.get("SMK_STOCK_DIR") or ROOT / "no-stock-packages") / "SMK-37_Pro_016.fwsc"
+    if not v016.exists():
+        print("stock SMK-37 Pro V016: skipped (SMK_STOCK_DIR not set)")
+        return
+    raw = v016.read_bytes()
+    image = I.deinterleave(raw)
+    ok(I.block_count(raw) == 36 and I.product_of(raw) == "SMK-37 Pro_016" and I.files_ok(image),
+       "stock SMK-37_Pro_016.fwsc: 36 blocks, identity SMK-37 Pro_016, CRCs ok")
+    product, image2, loader = I.load_package(str(v016), False)
+    ok(product == "SMK-37 Pro_016" and image2 == image and loader == "ota-SMK-37 Pro_016",
+       "... accepted for the return to stock (pinned SHA-256), for the official loader only")
+
+
+def smk_models():
+    """rule 9: every path checks the model; install and resume (a device already in update mode)"""
+    models = ("SMK-37 Pro", "SMK-37 Elite", "MKE-P37")
+    for m in models:
+        raw = package(f"{m}_900")
+        image = I.logical_image(raw)
+        p = pkgfile("smk-model.fwsc", raw)
+        dev = FakeFM1(image, identity=f"{m}_016", name=f"{m} Midi", after_write=f"{m}_900", loader=f"ota-{m}_900")
+        rc, out, err = cli([p, "--yes"], dev)
+        ok(rc == 0 and dev.bad == 0 and dev.upgrades == 2, f"{m}: install -> its own loader -> {m}_900")
+        dev = FakeFM1(image, identity=f"ota-{m}_900", name="Melodee Update", after_write=f"{m}_900")
+        rc, out, err = cli([p, "--yes"], dev)
+        ok(rc == 0 and dev.upgrades == 1, f"{m}: resume in its own Melodee loader -> finishes the write")
+        for other in models + ("FM-1",):
+            if other == m:
+                continue
+            dev = FakeFM1(image, identity=f"{other}_016", name=f"{other} Midi")
+            rc, out, err = cli([p, "--yes"], dev)
+            bad_install = not (rc == 6 and dev.upgrades == 0 and dev.served == 0)
+            dev = FakeFM1(image, identity=f"ota-{other}_900", name="Melodee Update")
+            rc, out, err = cli([p, "--yes"], dev)
+            bad_resume = not (rc == 6 and dev.upgrades == 0 and dev.served == 0)
+            dev = FakeFM1(image, identity=f"ota-{other}_900", name="Melodee Update")   # --force: no own loader
+            rc, out, err = cli([pkgfile("smk-forced.fwsc", package(f"{m}_900", marker=False)), "--yes", "--force"], dev)
+            bad_forced = not (rc == 6 and dev.upgrades == 0 and dev.served == 0)
+            ok(not (bad_install or bad_resume or bad_forced),
+               f"{m} package on an {other} (running, in update mode, --force in update mode) -> exit 6, nothing sent")
+        dev = FakeFM1(image, identity=f"ota-{m}_016", name=f"{m} Midi")
+        rc, out, err = cli([p, "--yes"], dev)
+        ok(rc == 6 and dev.upgrades == 0 and "nothing was sent" in err and f"official {m} package" in err,
+           f"{m}: Melodee package, the official loader in update mode -> exit 6, nothing sent")
+        dev = FakeFM1(image, identity=f"{m}_016", name=f"{m} Midi", loader=f"ota-{m}_016")
+        rc, out, err = cli([p, "--yes"], dev)
+        ok(rc == 6 and dev.upgrades == 1 and dev.served == 4, f"{m}: step 1 starts the official loader -> nothing written")
+
+
 wire()
 installs()
 errors()
 loaders()
+smk()
+smk_models()
+# a package installs only on exactly its own model: each SMK model's build on that model, never FM-1 <-> SMK
+ok(I.same_model("SMK-37 Pro_016", "SMK-37 Pro_900") and I.same_model("ota-SMK-37 Elite_900", "SMK-37 Elite_900")
+   and I.same_model("MKE-P37_016", "MKE-P37_900") and I.same_model("FM-1_015", "FM-1_900")
+   and not I.same_model("SMK-37 Elite_016", "SMK-37 Pro_900") and not I.same_model("ota-MKE-P37_900", "SMK-37 Elite_900")
+   and not I.same_model("SMK-37 Pro_016", "MKE-P37_900") and not I.same_model("FM-1_015", "SMK-37 Pro_900")
+   and not I.same_model("ota-SMK-37 Pro_900", "FM-1_900") and not I.same_model("XY-9_001", "SMK-37 Pro_900"),
+   "models: a package only for exactly its own model (Pro, Elite, MKE-P37, FM-1)")
+ok(all(I.PORT_RE.search(n) for n in ("SMK-37 Elite", "MKE-P37", "STARRYKEY-37 PLAY", "Melodee", "Melodee Update")),
+   "port names: every SMK model and Melodee probed")
+ok(I.melodee_loader("FM-1_906") == I.MELODEE_LOADER and I.stock_loader("FM-1_015") == I.STOCK_LOADER
+   and I.melodee_loader("SMK-37 Elite_900") == "ota-SMK-37 Elite_900" and I.stock_loader("SMK-37 Pro_016") == "ota-SMK-37 Pro_016",
+   "loader names: FM-1 unchanged, SMK loaders carry the model")
 against_js()
 official()
 shutil.rmtree(TMP, ignore_errors=True)

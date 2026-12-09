@@ -18,7 +18,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 import {mockInstallSession,strip} from "./installer_test_helpers.mjs";
 import { logicalImage, productOf } from "./fm1pkg.js";
-import { MELODEE_LOADER, STOCK_LOADER, Updater, pack7, unpack7 } from "./fm1ota.js";
+import { MELODEE_LOADER, STOCK_LOADER, melodeeLoader, stockLoader, Updater, pack7, unpack7 } from "./fm1ota.js";
 
 let failed = 0;
 const ok = (cond, what) => { console.log(`${what.padEnd(64)} ${cond ? "ok" : "FAIL"}`); if (!cond) failed++; };
@@ -1592,8 +1592,46 @@ async function updater() {
   const dev2 = new FakeFM1(image, { unplugAfter: 3 });
   dev2.boot(MELODEE_LOADER, "Melodee Update");
   const t0 = Date.now();
-  const done = await new Updater(dev2.access).resume(image, null, null, MELODEE_LOADER);
+  const done = await new Updater(dev2.access).resume(image, null, "FM-1_900", MELODEE_LOADER);
   ok(done === false && Date.now() - t0 < 6000, "fm1ota.js: unplugged during the write -> stops at once");
+  /* resume() checks the loader's model against the package, as install() checks the running firmware */
+  const smkOta = new FakeFM1(image);
+  smkOta.boot("ota-SMK-37 Pro_900", "Melodee Update");
+  const m1 = await new Updater(smkOta.access).resume(image, null, "FM-1_900").then(() => null, (x) => x);
+  ok(m1 && m1.code === "model" && smkOta.served === 0, "fm1ota.js: an SMK-37 Pro in update mode is never given an FM-1 package ('model')");
+  const fm1Ota = new FakeFM1(image);
+  fm1Ota.boot("ota-FM-1_900", "Melodee Update");
+  const m3 = await new Updater(fm1Ota.access).resume(image, null, "SMK-37 Pro_900").then(() => null, (x) => x);
+  ok(m3 && m3.code === "model" && fm1Ota.served === 0, "fm1ota.js: an FM-1 in update mode is never given an SMK package ('model')");
+  const noPkg = new FakeFM1(image);
+  noPkg.boot("ota-FM-1_900", "Melodee Update");
+  const m2 = await new Updater(noPkg.access).resume(image).then(() => null, (x) => x);
+  ok(m2 && m2.code === "model" && noPkg.served === 0, "fm1ota.js: resume without the package's identity writes nothing");
+  const elite = new FakeFM1(image);
+  elite.boot("ota-SMK-37 Elite_900", "Melodee Update");
+  const m4 = await new Updater(elite.access).resume(image, null, "SMK-37 Pro_900").then(() => null, (x) => x);
+  ok(m4 && m4.code === "model" && elite.served === 0, "fm1ota.js: an SMK-37 Elite in update mode is never given an SMK-37 Pro package ('model')");
+  for (const m of ["SMK-37 Pro", "SMK-37 Elite", "MKE-P37"]) {
+    const smk = new FakeFM1(image, { afterWrite: `${m}_900` });
+    smk.boot(`ota-${m}_900`, "Melodee Update");
+    const r3 = await new Updater(smk.access).resume(image, null, `${m}_900`, melodeeLoader(`${m}_900`));
+    ok(r3 === true && smk.served > 0 && smk.bad === 0 && smk.identity === `${m}_900`,
+      `fm1ota.js: resume: an ${m} in its Melodee update mode takes its own package`);
+    const stockWait = new FakeFM1(image);
+    stockWait.boot(`ota-${m}_016`, m);
+    ok(await new Updater(stockWait.access).resume(image, null, `${m}_900`, melodeeLoader(`${m}_900`)) === false &&
+      stockWait.served === 0, `fm1ota.js: an ${m} in the official loader is never given a Melodee package`);
+  }
+  {
+    const elite = new FakeFM1(image, { identity: "SMK-37 Elite_016", afterWrite: "SMK-37 Elite_900", loader: "ota-SMK-37 Elite_900" });
+    const got = await new Updater(elite.access).install(image, "SMK-37 Elite_900", null, melodeeLoader("SMK-37 Elite_900"));
+    ok(got === "SMK-37 Elite_900" && elite.bad === 0, "fm1ota.js: install on an SMK-37 Elite: its own loader, SMK-37 Elite_900");
+    const pro = new FakeFM1(image, { identity: "SMK-37 Pro_016" });
+    const err = await new Updater(pro.access).install(image, "SMK-37 Elite_900", null, melodeeLoader("SMK-37 Elite_900")).then(() => null, (x) => x);
+    ok(err && err.code === "model" && pro.served === 0, "fm1ota.js: an SMK-37 Elite package on an SMK-37 Pro -> 'model', nothing sent");
+    ok(melodeeLoader("FM-1_9010") === MELODEE_LOADER && stockLoader("FM-1_015") === STOCK_LOADER &&
+      stockLoader("SMK-37 Pro_016") === "ota-SMK-37 Pro_016", "fm1ota.js: loader names (FM-1 unchanged, SMK per model)");
+  }
 
   const dev3 = new FakeFM1(image, { unplugAfter: 2 });
   const e = await new Updater(dev3.access).install(image, "FM-1_900", null, MELODEE_LOADER).then(() => null, (x) => x);
