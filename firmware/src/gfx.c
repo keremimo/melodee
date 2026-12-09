@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Small-canvas renderer (no full framebuffer). Draw text/lines into
  * an off-screen strip, then blit it in one DMA transfer. Pixels are stored
  * byte-swapped (the panel takes RGB565 big-endian).
@@ -1195,12 +1196,22 @@ static int32_t cv_free_text(int32_t x, int32_t y, const aafont_t *f, const char 
 /* ---------------------------------------------------------- keycaps --- */
 /* a keycap (the large type): a pill KC_PH tall, its label (KC[id].label) in the label face, 4 px each side */
 #define KC_PH 22
-static int32_t kc_w(uint32_t id) { return id < KC_COUNT ? text_w(TY_LB, KC[id].label) + 8 : 0; }
+#if BOARD_SMK37
+/* SMK-37: KNOB 1..4 are K5..K8 (K1..K4: MASTER, SELECT, ALGORITHM, PRESETS); the hints' tags stay "[K1]".. */
+static const char *kc_label(uint32_t id)
+{
+    static const char *const SMK_K[5] = {"K5", "K6", "K7", "K8", "K5-8"};
+    return id >= KC_K1 && id <= KC_K4 ? SMK_K[id - KC_K1] : id == KC_K14 ? SMK_K[4] : KC[id].label;
+}
+#else
+#define kc_label(id) (KC[id].label)
+#endif
+static int32_t kc_w(uint32_t id) { return id < KC_COUNT ? text_w(TY_LB, kc_label(id)) + 8 : 0; }
 /* keycap / badge `id` with its top-left at (x, y), KC_PH tall: fill and label tinted with tokens, `under` what lies
  * behind its corners; returns its right edge */
 static int32_t cv_keycap(int32_t x, int32_t y, uint32_t id, uint16_t fill, uint16_t ink, uint16_t under)
 {
-    const char *l = KC[id < KC_COUNT ? id : 0u].label;
+    const char *l = kc_label(id < KC_COUNT ? id : 0u);
     int32_t w = kc_w(id < KC_COUNT ? id : 0u);
     cv_rrect(x, y, w, KC_PH, 6, fill, under);
     cv_text_on(x + 4, ty_y(y + KC_PH / 2, TY_LB), TY_LB, l, ink, fill);

@@ -262,6 +262,9 @@ static void fm1_main(void)
     if (flash_ok)                                   /* the factory key / pad velocity curves (USRTRIM, read only) */
         smk_trim_load(fm1_xip_ptr(SMK_TRIM_FLASH));
 #endif
+#if BOARD_SMK37
+    smk_pad_grid = 1;                               /* the pads: the steps in reading order (smk_input.h) */
+#endif
     panel_init();
     melodee_init();
 #if MELODEE_DUAL_CORE
@@ -412,6 +415,11 @@ static void fm1_main(void)
 #endif
         settings_poll();                              /* queued settings save: only while stopped */
         melodee_dbg.stage = 2;
+#if BOARD_SMK37
+        smk_prefs_poll();                               /* KEY VELOCITY, BEND RANGE (smk_panel.c) */
+        smk_faders();
+        smk_wheels();
+#endif
         ui_leds();
 #if BOARD_SMK37
         padled_flush();                                 /* the pads' colours, between LCD transfers */
@@ -420,6 +428,9 @@ static void fm1_main(void)
         melodee_dbg.stage = 9;
         while (fm1_ms - m < 15u) {                               /* ~60 UI frames/s at most */
             ui_input();
+#if BOARD_SMK37
+            smk_wheels();                               /* (bends follow the wheel, not the screen) */
+#endif
 #if MELODEE_OTA
             ed_service();                       /* editor replies without waiting for the next frame */
 #endif

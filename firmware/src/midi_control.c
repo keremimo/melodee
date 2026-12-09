@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
  * Adapted from MIDI control contribution by ChanceTheMaker (2026).
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Shared USB/TRS channel controls. Included by seq.c after its input helpers.
  * USB and TRS intentionally share channel state, matching the existing routing.
  * A synth part has one live bend/wheel state; channels assigned to the same part
@@ -97,7 +98,7 @@ static int midi_note_held(const track_t *t, uint32_t note)
 static int midi_local_held(const track_t *t, uint32_t note)
 {
     uint32_t k, i;
-    for (k = 0; k < 27u; k++)
+    for (k = 0; k < KB_N; k++)
         if (kb_chn[k] && kb_trk[k] == trk_index(t))
             for (i = 0; i < kb_chn[k]; i++)
                 if (kb_chord[k][i] == note)
@@ -226,8 +227,11 @@ static void midi_pedal_up(uint32_t ch)
 static void __attribute__((noinline)) midi_forget_track(uint32_t track)
 {
     uint32_t ch, note;
-    for (uint32_t k = 0; k < 27u; k++)
+    for (uint32_t k = 0; k < KB_N; k++)
         if (kb_trk[k] == track && kb_chn[k]) key_off(k, &trk[track]);
+#if BOARD_SMK37
+    smk_sus_forget(track);                      /* (the pedal's waiting notes: forgotten with the rest) */
+#endif
     for (uint32_t k = 0; k < MCHORD_N; k++)
         if (mchord[k].id == track + 1u) midi_strum_pending &= ~(1u << k);
     memset(live_held[track], 0, sizeof live_held[track]);
@@ -268,6 +272,11 @@ static int midi_track_held(uint32_t track)
     for (k = 0; k < 27u; k++)
         if ((fm1_in.notes & (1u << k)) && kb_trk[k] == track)
             return 1;
+#if BOARD_SMK37
+    for (k = 27u; k < KB_N; k++)                  /* an outer key held (smk_play.c) */
+        if (kb_chn[k] && kb_trk[k] == track)
+            return 1;
+#endif
     return 0;
 }
 

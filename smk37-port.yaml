@@ -51,11 +51,15 @@ pads:
 faders:
   pattern: banks
   takeover: soft
-  bank_button: FADER BANK
-  banks:
-    A: [part 1 level, part 2 level, part 3 level, part 4 level]
-    B: [part 1 filter cutoff, part 2 filter cutoff, part 3 filter cutoff, part 4 filter cutoff]
-    C: [reverb send, delay send, punch FX amount, master]
+  bank_button: FADER BANK   # cycles A / B / C / D
+  banks:                    # step 4 (owner, 2026-12-09): Melodee has no shared filter, no fixed reverb / delay, no
+                            # punch amount, and master is K1, so B and C were re-decided
+    A: [part 1 level, part 2 level, part 3 level, part 4 level]          # P_LEVEL
+    B: [part 1 tone, part 2 tone, part 3 tone, part 4 tone]              # the part's engine's tone parameter:
+                            # SID / TRIO / PROPHET CUT, NOISE FREQ, PHYS BRIT, PHASE DCW, DRUM TONE, FM6 MLVL,
+                            # WHEEL TOP, VOICE SHIFT; an engine without one (CZ-1, MIDI): the fader does nothing
+    C: [part 1 send 1, part 2 send 1, part 3 send 1, part 4 send 1]      # P_FXSEND: into shared FX 1
+    D: [part 1 send 2, part 2 send 2, part 3 send 2, part 4 send 2]      # P_FXSEND2: into shared FX 2
   fixed: []
   screen: bar
 
@@ -85,15 +89,15 @@ knobs:
   K8: dial 4
   step: detent
   pages:
-    KNOB BANK: second page of sound parameters for the selected part on K5-K8
-                            # exact parameters chosen per engine in step 4, shown to the owner first
+    KNOB BANK: the selected part's EDIT 1 on K5-K8; each further press flips EDIT 1 / EDIT 2
+                            # step 4 (owner, 2026-12-09): the engine's own 8 parameters, Melodee's EDIT pages
 
 buttons:
   map: printed
   names: firmware
   extra:
-    KNOB BANK: sound edit page (see knobs.pages)
-    FADER BANK: cycle fader banks A / B / C
+    KNOB BANK: EDIT 1 / EDIT 2 of the selected part (see knobs.pages)
+    FADER BANK: cycle fader banks A / B / C / D
     "<": page back
     ">": page forward
 
@@ -126,4 +130,3 @@ flash:                      # SMK-37 layout decisions (fm1_flash_map.h allow-lis
 
 open_questions:
   - fork URL for hosting until merged
-  - which sound parameters go on the KNOB BANK page, per engine (proposal in step 4)

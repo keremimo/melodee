@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Keyboard, scale, arpeggiator, sequencer and transport.
  * Everything here runs in the audio ISR, once per CTL-sample block, and
  * ends in trk_note_on / trk_note_off: engines never see where a note came from.
@@ -19,7 +20,22 @@
 #define KB_SILENT 255u
 static volatile uint8_t kb_asleep;
 static uint32_t kb_prev;
-static uint8_t kb_note[27], kb_trk[27];  /* per key: the note it started and on which track */
+#if BOARD_SMK37
+/* SMK-37: the 27 FM-1 keys (0..26, F3..G5), then the keybed's 10 outer keys as 27..36 (smk_play.c: C3..E3, G#5..C6),
+ * through the same key_on / key_off (chords, strums, ownership) */
+#define KB_N 37u
+#define KB_BIT(k) ((uint64_t)1 << (k))
+#else
+#define KB_N 27u
+#define KB_BIT(k) (1u << (k))
+#endif
+static uint8_t kb_note[KB_N], kb_trk[KB_N];  /* per key: the note it started and on which track */
+#if BOARD_SMK37
+static uint8_t kb_kvel[KB_N];                 /* per key: its velocity as pressed (smk_play.c smk_vel) */
+#define KB_TONE_VEL(k) ((uint32_t)kb_kvel[k])
+#else
+#define KB_TONE_VEL(k) 100                    /* the FM-1's keys: no velocity */
+#endif
 static uint8_t last_note = 60;
 /* Stage's played notes, after scale/chord mapping. The ISR owns the held bits per
  * track; each track's last complete voicing survives release, including a tap between UI frames. */
@@ -726,6 +742,9 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
 
 static int midi_note_held(const track_t *t, uint32_t note);
 static int midi_local_held(const track_t *t, uint32_t note);
+#if BOARD_SMK37
+static int smk_sus_keeps(const track_t *t, uint32_t note);
+#endif
 static void input_off(track_t *t, uint32_t note)
 {
     if (midi_note_held(t, note))
@@ -744,18 +763,18 @@ static void key_chord_tone(uint32_t k, track_t *t)
     uint32_t x = kb_chord[k][kb_chn[k]], held = midi_local_held(t, x);
     kb_chn[k]++;
     if (held) return;
-    input_on(t, x, 100);
-    if (!midi_track_only(t)) midi_out_event(0x09u | (0x90u | trk_midi_ch(trk_index(t))) << 8 | x << 16 | 100u << 24);
+    input_on(t, x, KB_TONE_VEL(k));
+    if (!midi_track_only(t)) midi_out_event(0x09u | (0x90u | trk_midi_ch(trk_index(t))) << 8 | x << 16 | (uint32_t)KB_TONE_VEL(k) << 24);
 }
 
 static void key_on(uint32_t k, track_t *t)
 {
     uint32_t n = chord_build(t, kb_note[k], kb_chord[k]);
-    n = chord_strum_begin(t, kb_chord[k], n, &kb_strum[k], 100);
+    n = chord_strum_begin(t, kb_chord[k], n, &kb_strum[k], KB_TONE_VEL(k));
     kb_chn[k] = 0;
     /* Publish pending work after the first tone: input_on may start transport. */
     for (uint32_t i = 0; i < n; i++) key_chord_tone(k, t);
-    if (kb_strum[k].total) kb_strum_pending |= 1u << k;
+    if (kb_strum[k].total) kb_strum_pending |= KB_BIT(k);
     last_note = kb_note[k];
 }
 
@@ -763,16 +782,22 @@ static void key_on(uint32_t k, track_t *t)
 static void key_off(uint32_t k, track_t *t)
 {
     uint32_t n = kb_chn[k], i, mc = trk_midi_ch(trk_index(t));
-    kb_strum_pending &= ~(1u << k);
+    kb_strum_pending &= ~KB_BIT(k);
     kb_strum[k].total = 0;
     kb_chn[k] = 0;
     for (i = 0; i < n; i++) {
         uint32_t x = kb_chord[k][i];
         if (midi_local_held(t, x)) continue;
+#if BOARD_SMK37
+        if (!smk_sus_keeps(t, x))                  /* the pedal down: the note waits (smk_play.c) */
+#endif
         input_off(t, x);
         if (!midi_track_only(t)) midi_out_event(0x08u | (0x80u | mc) << 8 | x << 16);
     }
 }
+#if BOARD_SMK37
+#include "smk_play.c"                              /* velocity, outer keys, pedal, wheels */
+#endif
 
 static void midi_chord_tone(mchord_t *m)
 {
@@ -788,7 +813,7 @@ static void midi_chord_tone(mchord_t *m)
  * sequencer here gives the recorder the actual onset, even in batched clocks. */
 static uint32_t chord_strum_next(uint32_t limit)
 {
-    for (uint32_t k = 0; kb_strum_pending && k < 27u; k++) if (kb_strum_pending & (1u << k)) {
+    for (uint32_t k = 0; kb_strum_pending && k < KB_N; k++) if (kb_strum_pending & KB_BIT(k)) {
         uint32_t due = chord_strum_due(&kb_strum[k], kb_chn[k], 0);
         if (due < limit) limit = due;
     }
@@ -801,11 +826,11 @@ static uint32_t chord_strum_next(uint32_t limit)
 
 static void chord_strum_tick(uint32_t n)
 {
-    for (uint32_t k = 0; kb_strum_pending && k < 27u; k++) if (kb_strum_pending & (1u << k)) {
+    for (uint32_t k = 0; kb_strum_pending && k < KB_N; k++) if (kb_strum_pending & KB_BIT(k)) {
         chord_strum_t *s = &kb_strum[k];
         chord_strum_due(s, kb_chn[k], n);
         while (kb_chn[k] < s->total && !chord_strum_due(s, kb_chn[k], 0)) key_chord_tone(k, &trk[kb_trk[k]]);
-        if (kb_chn[k] == s->total) kb_strum_pending &= ~(1u << k);
+        if (kb_chn[k] == s->total) kb_strum_pending &= ~KB_BIT(k);
     }
     for (uint32_t k = 0; midi_strum_pending && k < MCHORD_N; k++) if (midi_strum_pending & (1u << k)) {
         mchord_t *m = &mchord[k];
@@ -836,6 +861,9 @@ static __attribute__((noinline)) void kb_lat(uint32_t k)
 static void keyboard_block(void)
 {
     uint32_t cur = fm1_in.notes, ch, k;
+#if BOARD_SMK37
+    smk_outer_keys();
+#endif
     ch = cur ^ kb_prev;                           /* keys also sound while entering steps */
     if (!ch) return;
     for (k = 0; k < 27u; k++) {
@@ -865,6 +893,9 @@ static void keyboard_block(void)
                 kb_note[k] = (uint8_t)kb_map(&trk[kb_trk[k]], k);
             if (kb_note[k] == KB_SILENT)
                 continue;
+#if BOARD_SMK37
+            kb_kvel[k] = (uint8_t)smk_vel(fm1_in.key_vel[SMK_KEY_F3 + k], smk_keyvel);   /* (a pad: its white key's) */
+#endif
             key_on(k, &trk[kb_trk[k]]);
 #ifdef FM1_INPUT_LAT
             kb_lat(k);
@@ -1469,6 +1500,10 @@ static void events_block(uint32_t n)
         t->aholdp = t->p[P_AHOLD];
     }
     audition_tick(n);
+#if BOARD_SMK37
+    smk_wheels_block(n);
+    smk_pedal_block();
+#endif
     keyboard_block();
     midi_insert_tick(n, beat_samples());
     uint32_t midi_dispatch_left=64u;

@@ -466,6 +466,10 @@ static void smk_leds(const uint8_t *nl, const uint8_t *nd, const uint8_t *nb, co
     br = br < 128u ? br * 2u : (255u - br) * 2u;        /* the breath: 0..254 over ~1 s */
     for (c = 0; c < SMK_NLED; c++)
         fm1_led[c] = (uint8_t)(nl[c] | (nw[c] && breath_on()));
+    if (smk_btn_free(SMK_BTN_FADER_BANK))
+        fm1_led[SMK_BTN_FADER_BANK] = smk_fbank != FB_LEVEL;   /* lit off bank A */
+    if (smk_btn_free(SMK_BTN_KNOB_BANK))
+        fm1_led[SMK_BTN_KNOB_BANK] = (uint8_t)smk_on_second();  /* lit on the sound's second EDIT page */
     if ((int32_t)(fm1_ms - padled_hold_until) < 0)      /* (console padtest has them) */
         return;
     for (c = 0; c < SMK_NPAD; c++) {                    /* white key c on its pad */
@@ -2390,6 +2394,9 @@ static void ui_input(void)
         else
             capture_take();
     }
+#if BOARD_SMK37
+    pressed = smk_panel_input(pressed, lay);            /* (the four SMK buttons: smk_panel.c) */
+#endif
     if (ui.menu) {
         momentary_restore();                                      /* HOME / SAVE / REC taps do nothing here */
         if (ui.save_t0)
@@ -2528,7 +2535,7 @@ static void ui_input(void)
             qsave_chord();
         qsave_poll();
     }
-    for (id = 0; id < 14u; id++) {
+    for (id = 0; id < FM1_NBTN; id++) {
         if (!((pressed >> id) & 1u))
             continue;
         if ((ui.step_mods >> id) & 1u)
@@ -2752,7 +2759,7 @@ static void ui_input(void)
     if (step_modifier_context()) {
         seq_entry_finish();                             /* final SELECT detent precedes key release */
         uint32_t released = ui.step_mods & ~fm1_in.buttons;
-        for (k = 0; k < 14u; k++) if ((released >> k) & 1u) {
+        for (k = 0; k < FM1_NBTN; k++) if ((released >> k) & 1u) {
             uint32_t bit = 1u << k;
             ui.step_mods &= (uint16_t)~bit;
             if (!(ui.step_used & bit)) {
@@ -2827,28 +2834,32 @@ static void panel_setup(void)
             if (fm1_ms - t0 > SETUP_IDLE_MS)
                 goto timeout;
         }
-        for (id = 0; id < 14u; id++)
+        for (id = 0; id < FM1_NBTN; id++)
             if (((p & ~used) >> id) & 1u)
                 break;
         panel.btn[i] = (uint8_t)id;
         used |= 1u << id;
     }
+#if BOARD_SMK37
+    used = 1u << SMK_ENC_MASTER;                        /* K1 stays MASTER (smk_input.h) */
+#else
     used = 0;
+#endif
     for (i = 0; i < NE; i++) {
         uint32_t e;
         int32_t st = 0;
         setup_show("TURN RIGHT", E_NAME[i]);
-        for (e = 0; e < 7u; e++)
+        for (e = 0; e < FM1_NENC; e++)
             fm1_enc_take(e);
         t0 = fm1_ms;
         for (;;) {
             fm1_wdt_feed();
             if (fm1_ms - t0 > SETUP_IDLE_MS)
                 goto timeout;
-            for (e = 0; e < 7u; e++)
+            for (e = 0; e < FM1_NENC; e++)
                 if (!((used >> e) & 1u) && (st = fm1_enc_take(e)) != 0)
                     break;
-            if (e < 7u)
+            if (e < FM1_NENC)
                 break;
         }
         panel.enc[i] = (uint8_t)e;

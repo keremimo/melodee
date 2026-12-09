@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Chord keys (SCL > CHORD: P_CHRD, P_VOIC): one key, MIDI note or arp input plays a chord. Included by seq.c
  * after kb_map; runs in the audio ISR with the rest of the note input.
  *   CHRD OFF; DIA3 / DIA7: the triad / seventh of the track's scale (ROOT, SCALE) built on the key, every tone
@@ -24,12 +25,17 @@ static const int8_t CHORD_SHAPE[CH_POW - CH_MAJ + 1][CHORD_MAX] = {
     {0, 4, 7, -1}, {0, 3, 7, -1}, {0, 4, 7, 10}, {0, 4, 7, 11}, {0, 3, 7, 10}, {0, 5, 7, -1}, {0, 7, 12, -1},
 };
 
-static uint8_t kb_chord[27][CHORD_MAX], kb_chn[27];   /* the notes key k started (kb_chn 0: none) */
+static uint8_t kb_chord[KB_N][CHORD_MAX], kb_chn[KB_N];   /* the notes key k started (kb_chn 0: none) */
 /* Pending tones are separate from started ownership: early release never emits
  * an unmatched note-off or lets an unplayed tone keep another source alive. */
 typedef struct { uint32_t pos, beat; uint8_t total, rate, vel; } chord_strum_t;
-static chord_strum_t kb_strum[27];
+static chord_strum_t kb_strum[KB_N];
+#if BOARD_SMK37
+static uint64_t kb_strum_pending;                 /* (37 keys) */
+static uint32_t midi_strum_pending;
+#else
 static uint32_t kb_strum_pending, midi_strum_pending;
+#endif
 static uint8_t chord_alternate[NTRK];
 typedef struct { uint8_t id, ch, src, n, note[CHORD_MAX]; chord_strum_t strum; } mchord_t;   /* id: track + 1, 0 = free */
 static mchord_t mchord[MCHORD_N];

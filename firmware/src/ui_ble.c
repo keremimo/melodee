@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
+ * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Settings > Bluetooth: PRESETS/K2 chooses, OCT+/SAVE acts, OCT- returns. Mode CONNECT OUT lists what the scan
  * finds; VISIBLE lists nothing (Melodee is the one found).
  * The ongoing connection state and passkey stay in the shared header. */
@@ -81,7 +82,12 @@ static void draw_ble_page(void)
             }
             row_draw(34 + (int32_t)(r - first) * 36, name, value, T_TEXT, r == ble_row, 0, r);
         }
-        cv_text(8, 188, TY_LB, mel_ble_code() != BLE_NO_PASSKEY ? "ENTER CODE ON PEER" : "K2 PICK   SAVE LINK", T_MID);
+        cv_text(8, 188, TY_LB, mel_ble_code() != BLE_NO_PASSKEY ? "ENTER CODE ON PEER" :
+#if BOARD_SMK37
+                "K6 PICK   SAVE LINK", T_MID);                  /* (KNOB 2: K6 on the SMK-37) */
+#else
+                "K2 PICK   SAVE LINK", T_MID);
+#endif
         cv_text(8, 212, TY_LB, "OCT- BACK", T_MID);
         cv_oy = 0; cv_blit_band(0, 30);
     }
