@@ -68,7 +68,9 @@ SDK_SHA256 = {
 PRODUCT = "FM-1_900"                # package identity; release builds are FM-1_9XY[Z] (0.10: FM-1_9010, 0.11.1: FM-1_90111)
 VERSION = None                      # MELODEE_VERSION for release builds (default: firmware/src/melodee.c)
 BOARD = "fm1"                       # fm1 (default) or smk37: BOARD env or --board
-BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}       # the FM-1 build gets no new flag (byte-identical)
+SMK_DATA_FAMILY = "MELODEE"         # smk37-port.yaml delivery.data_family: the store's owner tag (storage.c)
+BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1", f'-DMELODEE_DATA_FAMILY="{SMK_DATA_FAMILY}"']}
+                                    # the FM-1 build gets no new flag (byte-identical)
 BOARD_STEM = {"fm1": "melodee", "smk37": "melodee-smk37"}    # package name: STEM.fwsc, STEM-X.Y.fwsc
 # smk37: the keyboard's model name (MODEL env or --model); one hardware, three names. pro adds no flag
 MODELS = {"pro": "SMK-37 Pro", "elite": "SMK-37 Elite", "mke": "MKE-P37"}

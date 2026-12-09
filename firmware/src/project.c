@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Projects: four slots in NOR, each holding 32 independent pattern banks.
  * FBKK (pattern_store.c) contains the FUN22 sound/current-pattern record below.
  * Hardware retains only slot names/occupancy in RAM; full records use one
@@ -1446,6 +1447,7 @@ static void persist_boot(void)                    /* before settings_init / pane
         return;
     fl_plain_window_init();                        /* flash above 0x93000 reads as plaintext through XIP
                                                     * (user sample sets are played from there) */
+    st_owner_check();                              /* SMK-37: another firmware's store cleared first (storage.c) */
     int moved = st_small_migrate(wire_take(), sizeof proj_wire_u);   /* preset banks still in old pairs: into the pool */
 #ifdef RES_BASE
     res_boot(moved == 0);                          /* the resource region (res.c) installed? */

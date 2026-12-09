@@ -358,6 +358,7 @@ if core; then
     t "SMK-37 flash map: allow-lists never reach the head, BTIF/USRTRIM, USR, key_mac" smk_flash_test -DBOARD_SMK37=1 -Ifirmware/hal
     run "SMK-37 M-UPGRADE entry (Pro, Elite, MKE-P37): staging 0xBB000, own record, FM-1 packages refused" smk_ota_tests
     t "SMK-37 update loader: never BTIF/USRTRIM/USRFLASH/USR/key_mac, trimdat checked first" smk_ldr_test -DBOARD_SMK37=1 -Ifirmware/hal -- smk_ldr_tests
+    t "SMK-37 store: 51-sector pool, owner tag, stock mapping released, STORAGE FULL" smk_store_test -DBOARD_SMK37=1 -Ifirmware/hal
     run "installer CLI (fm1_install.py) against a simulated FM-1" "$PY" tests/install_test.py
     run "ROM USB recovery: backup, protected regions, interrupted writes and transport failures" "$PY" tests/recovery_test.py
     run "recovery diagnostics: legacy and boot-protected retained RAM" "$PY" tests/retained_ram_test.py

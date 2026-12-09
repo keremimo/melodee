@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Persistent storage on the SPI NOR.
  *
  * Settings and presets have A/B pairs. Projects share a 56-sector pool:
@@ -28,9 +29,29 @@
 #define ST_POOL_PAYLOAD_OFF 32u
 #define ST_POOL_PAYLOAD_MAX (ST_SECTOR - 256u - ST_POOL_PAYLOAD_OFF)
 #define ST_PROJECT_MAX (ST_PROJECT_SECTORS * ST_POOL_PAYLOAD_MAX)
+#if BOARD_SMK37
+/* SMK-37 (smk37-port.yaml flash.store): settings A/B 0x9D000 / 0x9E000, the owner tag 0x9F000 (st_owner_check), one
+ * pool of 51 sectors: indices 0..10 at 0xA0000..0xAAFFF (VM), 11..50 at 0xC2000..0xE9FFF (USRFLASH). Nothing older
+ * than this layout was ever written on an SMK: no legacy pairs, no former preset pool (st_copy_ok). */
+#define ST_SMK_SET 0x9D000u
+#define ST_SMK_OWNER 0x9F000u
+#define ST_SMK_VM_LO 0xA0000u
+#define ST_SMK_VM_N 11u
+#define ST_SMK_USR_LO 0xC2000u
+#define ST_SMK_USR_N 40u
+#define ST_POOL_SECTORS (ST_SMK_VM_N + ST_SMK_USR_N)   /* every pool index */
+#define ST_SP_N 0u
+#define ST_U_N ST_POOL_SECTORS
+_Static_assert(ST_SMK_SET == FL_DATA_LO && ST_SMK_OWNER == ST_SMK_SET + 2u * 4096u &&
+               ST_SMK_VM_LO == ST_SMK_OWNER + 4096u && ST_SMK_VM_LO + ST_SMK_VM_N * 4096u == 0xAB000u,
+               "SMK store: settings, owner tag, the VM part of the pool, then the resource region (res.c 0xAB000)");
+_Static_assert(ST_SMK_USR_LO == FL_SMP_LO && ST_SMK_USR_LO + ST_SMK_USR_N * 4096u == FL_SMP_HI,
+               "SMK store: the USRFLASH part of the pool is the whole window");
+#else
 #define ST_POOL_SECTORS 56u                    /* the former project pool's sectors: shared indices 0..55 */
 #define ST_SP_N 23u                            /* the former preset pool's: 56..78 (ST_SP_AT) */
 #define ST_U_N (ST_POOL_SECTORS + ST_SP_N)     /* one pool for projects and preset banks */
+#endif
 #define ST_UW ((ST_U_N + 31u) / 32u)           /* words of a pool bitmap */
 #define ST_POOL_TAG 0xA7000000u                /* a project record's sectors: a bitmap of indices 0..55 (read only) */
 #define ST_LIST_TAG 0xA8000000u                /* .. a list: eight 7-bit indices, 0x7F after the last */
@@ -102,6 +123,22 @@ static uint32_t st_crc32(const void *p,uint32_t n)
  * each the current; a save takes a sector no current record holds. One spare serves them all (one save at a time),
  * where each A/B pair kept a private one. Copies 0/1 still read the old fixed pairs; copies 2.. are pool sectors.
  * Only sectors the banks used before: the rest of their old place is the resource region (res.c). */
+#if BOARD_SMK37
+static uint32_t st_pool_at(uint32_t i)                 /* a pool index's sector */
+{
+    return i < ST_SMK_VM_N ? ST_SMK_VM_LO + i * ST_SECTOR : i < ST_U_N ? ST_SMK_USR_LO + (i - ST_SMK_VM_N) * ST_SECTOR : 0u;
+}
+static int st_preset_object(uint32_t obj);
+/* settings A/B, or a pool record's first sector (copy = pool index + 2, a bank's ST_SMALL_U0 + index); the FM-1's
+ * legacy fixed places do not exist here (0: st_copy_ok never lets them be read or written) */
+static uint32_t st_sector(uint32_t obj, uint32_t copy)
+{
+    if (obj == OBJ_SETTINGS)
+        return copy < 2u ? ST_SMK_SET + copy * ST_SECTOR : 0u;
+    if (copy >= ST_SMALL_U0 && st_preset_object(obj)) return st_pool_at(copy - ST_SMALL_U0);
+    return copy >= 2u ? st_pool_at(copy - 2u) : 0u;
+}
+#else
 static const uint32_t ST_SP_AT[] = {0x93000u, 0x94000u, 0x95000u, 0x96000u, 0x97000u, 0x98000u, 0x99000u, 0x9A000u,
     0x9B000u, 0x9C000u, 0x9D000u, 0x9E000u, 0x9F000u, 0xC8000u, 0xC9000u, 0xCA000u, 0xE5000u, 0xE6000u, 0xE7000u,
     0xE8000u, 0xE9000u, 0xFA000u, 0xFE000u};
@@ -136,6 +173,7 @@ static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* legacy A/B (0/1), or 
         return 0xDC000u + (obj - OBJ_UPRESET0) * 2u * ST_SECTOR + copy * ST_SECTOR;
     return 0x97000u + (obj - OBJ_PROJECT0) * 2u * ST_SECTOR + copy * ST_SECTOR;
 }
+#endif
 
 static int st_banked(uint32_t obj) { return (obj >= OBJ_BANK0 && obj < OBJ_CZBANK0) || st_pfile(obj); }
 /* New preset objects start directly after the commit header, leaving the last
@@ -149,6 +187,10 @@ static int st_preset_object(uint32_t obj)
 static int st_small(uint32_t obj) { return st_preset_object(obj); }
 static int st_copy_ok(uint32_t obj, uint32_t copy)    /* 0/1 the fixed pair; 2.. a pool sector */
 {
+#if BOARD_SMK37
+    if (copy < 2u)
+        return obj == OBJ_SETTINGS;                    /* the only fixed pair on the SMK */
+#endif
     return copy < 2u || (st_banked(obj) && copy < ST_U_N + 2u) ||
            (st_small(obj) && (copy < ST_SP_N + 2u || (copy >= ST_SMALL_U0 && copy < ST_SMALL_U0 + ST_U_N)));
 }
@@ -557,5 +599,86 @@ static int st_pair_save(uint32_t obj, const void *src, uint32_t len)
     }
     return 0;
 }
+
+#if BOARD_SMK37
+/* The store's owner (SMK-37). The store windows are the stock firmware's VM and USRFLASH, so after an install they
+ * may hold the stock firmware's (or any other firmware's) data, which Melodee must never take for its own. The
+ * owner tag sector (0x9F000) holds "SMK37DATA" + MELODEE_DATA_FAMILY, 16 bytes. Ours: load as ever. Anything else
+ * (another tag, or none): the settings pair and the VM part of the pool are erased, and in USRFLASH every sector
+ * that starts with a storage commit record ("FELU", another build's); then the tag is written. An intact stock
+ * key mapping in USRFLASH is left alone until the pool needs its sectors. The resource region (res.c res_boot)
+ * clears another firmware's records itself. Calibration, BT pairing, USR and key_mac are outside the store: never
+ * touched. persist_boot calls this first, before any store read.
+ * The stock mapping's end marker "usrdata\0" (0xEAFF8, FL_STOCKTAG): while it stands, the stock firmware trusts
+ * USRFLASH and never rebuilds it; after a return to stock it would read Melodee's data as its key mapping. So the
+ * marker is erased (once: its sector, FL_STOCKTAG_OK) before the first erase in USRFLASH (storage_hw.c st_erase)
+ * and at boot when it stands over anything but the intact stock mapping; the stock firmware then rebuilds its
+ * factory mapping at its next start. */
+#ifndef MELODEE_DATA_FAMILY
+#define MELODEE_DATA_FAMILY "MELODEE"                  /* smk37-port.yaml delivery.data_family: 1..7 letters */
+#endif
+_Static_assert(sizeof MELODEE_DATA_FAMILY >= 2u && sizeof MELODEE_DATA_FAMILY <= 8u, "data family: 1..7 letters");
+static int st_stock_tagged(void)
+{
+    static const uint8_t TAG[8] = {'u', 's', 'r', 'd', 'a', 't', 'a', 0};
+    uint8_t t[8];
+    if (st_read(FL_STOCKTAG_OFF, t, 8))
+        return 0;
+    return !memcmp(t, TAG, 8);
+}
+static int st_stock_intact(void)                       /* the marker over the stock layout */
+{
+    uint8_t b[8];
+    uint32_t n, k, i, ff;
+    if (!st_stock_tagged() || st_read(FL_SMP_LO, b, 2) || b[0] != 0xA3u || b[1] != 0x3Au)
+        return 0;
+    for (n = 0; n < 8u; n++)                           /* each preset: its head written, its last two sectors erased */
+        for (k = 0; k < 3u; k++) {
+            if (st_read(FL_SMP_LO + 0x1000u + n * 0x5000u + (k ? 0x2000u + k * 0x1000u : 0u), b, 8))
+                return 0;
+            for (ff = 1, i = 0; i < 8u; i++)
+                ff &= b[i] == 0xFFu;
+            if (ff != (k != 0u))
+                return 0;
+        }
+    return 1;
+}
+static int st_erase_stocktag(void);                    /* storage_hw.c (host tests: their own) */
+static void st_stock_release(void)                     /* erase the marker's sector, once: later calls find none */
+{
+    if (st_stock_tagged())
+        (void)st_erase_stocktag();
+}
+static int st_in_usrflash(uint32_t off) { return off >= FL_SMP_LO && off < FL_SMP_HI; }
+static uint8_t st_owner_cleared;                       /* (another firmware's store was cleared at this boot) */
+static void st_owner_want(uint8_t want[16])
+{
+    static const char FAM[] = MELODEE_DATA_FAMILY;
+    for (uint32_t i = 0; i < 16u; i++)
+        want[i] = i < 9u ? (uint8_t)"SMK37DATA"[i] : i - 9u < sizeof FAM - 1u ? (uint8_t)FAM[i - 9u] : 0u;
+}
+static void st_owner_check(void)
+{
+    uint8_t tag[16], want[16];
+    uint32_t i;
+    st_owner_want(want);
+    if (!st_stock_intact())
+        st_stock_release();                            /* the marker over anything but the stock mapping */
+    if (st_read(ST_SMK_OWNER, tag, 16) || !memcmp(tag, want, 16))
+        return;
+    for (i = 0; i < 2u; i++)
+        (void)st_erase(ST_SMK_SET + i * ST_SECTOR);
+    for (i = 0; i < ST_U_N; i++) {
+        uint32_t at = st_pool_at(i), magic;
+        if (!st_in_usrflash(at) || (!st_read(at, &magic, 4) && magic == ST_MAGIC))
+            (void)st_erase(at);
+    }
+    st_owner_cleared = 1;
+    if (!st_erase(ST_SMK_OWNER))
+        (void)st_prog(ST_SMK_OWNER, want, 16);
+}
+#else
+static void st_owner_check(void) {}
+#endif
 
 #include "storage_stream.c"

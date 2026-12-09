@@ -115,8 +115,14 @@ flash:                      # SMK-37 layout decisions (fm1_flash_map.h allow-lis
   app_slot: fm1             # Melodee's FM-1 app slot and boot-stub layout on both boards; SMK 0x92000-0x9CFFF unused
   resources: 0xAB000-0xBAFFF  # 16 sectors (64 KiB) at the top of the store window: the update loader writes only
                             # the app area and 0x9D000-0xBFFFF; today's image is 53.9 KiB
-  data: 0x9D000-0xAAFFF + 0xC2000-0xE9FFF   # 14 + 40 = 54 sectors for Melodee's store (FM-1: about 81);
-                            # how it shrinks is decided in step 3
+  data: 0x9D000-0xAAFFF + 0xC2000-0xE9FFF   # 14 + 40 = 54 sectors for Melodee's store (FM-1: 81)
+  store:                    # step 3 (owner, 2026-12-09): one shared pool, as the FM-1, only smaller
+    settings: 0x9D000-0x9EFFF   # A/B pair
+    owner_tag: 0x9F000          # "SMK37DATAMELODEE"; other data in the store is cleared at first boot
+    pool: 0xA0000-0xAAFFF + 0xC2000-0xE9FFF   # 11 + 40 = 51 sectors (FM-1: 79): projects and all preset banks,
+                                # first come first served; full -> STORAGE FULL. All 32 project slots kept.
+    usrflash: stock mapping released  # the stock firmware's key-mapping presets in USRFLASH are overwritten; its end
+                                # marker (0xEAFF8) is erased so the stock firmware rebuilds its factory mapping
 
 open_questions:
   - fork URL for hosting until merged
