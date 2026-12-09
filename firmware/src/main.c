@@ -474,6 +474,12 @@ void fm1_cstart(void)
     if (bootguard.failed >= 2u) {
         bootguard.failed = 0;
         bootguard.pending = 0;
+#if BOARD_SMK37
+        /* SMK-37: the boot stub's rescue instead of the ROM's USB boot, so the installer (any OS) can put a
+         * package back: the staged update loader (ota.c, flash 0xBB000) with the stock record; the stub falls back
+         * to UBOOT itself when that loader is not whole, or when the loader was already tried since the last boot */
+        fm1_stub_rescue();                      /* hal/fm1_sys.h */
+#endif
         fm1_enter_uboot();
     }
     fm1_irq_init();

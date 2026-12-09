@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* Serial console on the CDC-ACM function (MELODEE_CDC=1): read-only
  * diagnostics. Runs in the main loop (cdc_task); usb_poll moves the bytes.
  * The baud rate is ignored. Nothing here writes memory or flash; `uboot`
@@ -227,6 +228,10 @@ static void con_dbg(void)
  * on-time of a column), per-column LED share in 1/1000, the tick cost, encoder transitions */
 static void con_inp(void)
 {
+#if BOARD_SMK37
+    con_puts("SMK-37: no scan statistics; 'smk'\r\n");
+}
+#else
     static uint32_t t_last;
     uint32_t now = fm1_ticks(), win = now - t_last, i, k;
     uint32_t win_us = win / FM1_TICKS_PER_US;
@@ -282,6 +287,7 @@ static void con_inp(void)
         fm1__unlock(k2);
     }
 }
+#endif
 
 static void con_crash(void)
 {
@@ -311,10 +317,77 @@ static void con_params(void)
     }
 }
 
+#if BOARD_SMK37
+static void con_smk(void)                               /* the SMK-37 inputs (smk_input.h), read-only */
+{
+    uint32_t i;
+    con_kv("frames", (int32_t)fm1_in.frames);
+    con_puts("pad raw ");
+    for (i = 0; i < SMK_NPAD; i++) { con_dec(fm1_in.pad_raw[i]); con_putc(' '); }
+    con_puts("\r\npad base ");
+    for (i = 0; i < SMK_NPAD; i++) { con_dec(fm1_in.pad_base[i]); con_putc(' '); }
+    con_puts("\r\npad st ");
+    for (i = 0; i < SMK_NPAD; i++) { con_dec(fm1_in.pad_st[i]); con_putc(' '); }
+    con_puts("\r\nfader raw ");
+    for (i = 0; i < 4u; i++) { con_dec(fm1_in.fad_raw[i]); con_putc(' '); }
+    con_puts("\r\nfader ");
+    for (i = 0; i < 4u; i++) { con_dec(fm1_in.fader[i]); con_putc(' '); }
+    con_puts("\r\n");
+    con_kv("wheel0", fm1_in.wheel[0]);
+    con_kv("wheel1", fm1_in.wheel[1]);
+    con_kv("bend", (int32_t)smk_bend14);
+    con_kv("modw", (int32_t)smk_modw);
+    con_kv("pedal", fm1_in.pedal);
+    con_kv("batt", fm1_in.batt);
+    con_kx("buttons", fm1_in.buttons);
+    con_kx("notes", fm1_in.notes);
+    for (i = 0; i < FM1_NENC; i++) {
+        con_puts("enc");
+        con_dec((int32_t)i);
+        con_putc('=');
+        con_dec(fm1_in.enc_steps[i]);
+        con_puts(i + 1u == FM1_NENC ? "\r\n" : " ");
+    }
+    con_kv("keyvel", (int32_t)smk_keyvel);
+    con_kv("bend_range", (int32_t)SMK_BEND_SEMIS[smk_bend_ix % SMK_BEND_N]);
+}
+
+/* what the firmware sends the pads: GRB words by hardware pad (0..7 top row, 8..15 bottom row) */
+static void con_leds(void)
+{
+    uint32_t i;
+    for (i = 0; i < SMK_NPAD; i++) {
+        con_puts("pad");
+        con_dec((int32_t)i);
+        con_puts(" grb ");
+        con_hex(padled_rgb[i], 6);
+        con_puts(i % 4u == 3u ? "\r\n" : "  ");
+    }
+}
+
+/* the pad LEDs' colour order: hardware pads 8..11 red, green, blue, white, for 20 s */
+static void con_padtest(void)
+{
+    uint32_t i;
+    for (i = 0; i < SMK_NPAD; i++)
+        padled_set(i, 0, 0, 0);
+    padled_set(8, 40, 0, 0);
+    padled_set(9, 0, 40, 0);
+    padled_set(10, 0, 0, 40);
+    padled_set(11, 40, 40, 40);
+    padled_hold_until = fm1_ms + 20000u;
+    con_puts("hardware pads 8..11: red green blue white (20 s); report which pads light\r\n");
+}
+#endif
+
 static void con_exec(const char *p)
 {
     if (con_word(&p, "help") || con_word(&p, "?"))
-        con_puts("status  dbg  inp  crash  params  memr ADDR [LEN]  flr OFF [LEN]  uboot yes\r\n");
+        con_puts("status  dbg  inp  crash  params  memr ADDR [LEN]  flr OFF [LEN]  uboot yes"
+#if BOARD_SMK37
+                 "  smk  padtest  leds"
+#endif
+                 "\r\n");
     else if (con_word(&p, "status"))
         con_status();
     else if (con_word(&p, "dbg"))
@@ -325,6 +398,14 @@ static void con_exec(const char *p)
         con_inp();
     else if (con_word(&p, "params"))
         con_params();
+#if BOARD_SMK37
+    else if (con_word(&p, "smk"))
+        con_smk();
+    else if (con_word(&p, "padtest"))
+        con_padtest();
+    else if (con_word(&p, "leds"))
+        con_leds();
+#endif
     else if (con_word(&p, "memr"))
         con_memr(p);
 #if MELODEE_FLASH

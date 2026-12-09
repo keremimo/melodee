@@ -128,5 +128,11 @@ flash:                      # SMK-37 layout decisions (fm1_flash_map.h allow-lis
     usrflash: stock mapping released  # the stock firmware's key-mapping presets in USRFLASH are overwritten; its end
                                 # marker (0xEAFF8) is erased so the stock firmware rebuilds its factory mapping
 
+device_loop:                # step 6 (owner, 2026-12-09)
+  recovery: failed-boot counter   # GPIO-free, SMK only: 2 boots in a row that never reach the app's main loop
+                            # (healthy after ~5 s) -> the stub starts the staged update loader; no rescue key
+  console: debug package    # USB serial instead of USB audio, smk / padtest / leds (read-only); tests only
+  backup: owner has a full dump   # no installer backup mode needed
+
 open_questions:
   - fork URL for hosting until merged

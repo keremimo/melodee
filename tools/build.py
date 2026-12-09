@@ -3,6 +3,7 @@
 # Modifications Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 # Copyright (C) 2026 ChoralRoot FM-1 contributors
 # Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+# SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous)
 """Build Melodee: the app, the update loader and an installable .fwsc package.
 
   tools/build.py [--release X.Y[.Z][-suffix]] [--board fm1|smk37] [--model pro|elite|mke]
@@ -615,6 +616,8 @@ def main():
         stem += "-" + model
     if BOARD != "fm1":
         STUB_LOCK = f"stub-{stem.removeprefix('melodee-')}.lock"
+    if BOARD == "smk37" and os.environ.get("MELODEE_CDC") == "1":   # a console build (bring-up): its own name
+        stem += "-console"
     name = f"{stem}.fwsc"
     if os.environ.get("MELODEE_DUAL_CORE", "1") != "1":
         ap.error("Single-core firmware is retired; MELODEE_DUAL_CORE must be 1")

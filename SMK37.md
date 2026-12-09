@@ -83,6 +83,20 @@ python3 tools/fm1_install.py build/melodee-smk37-elite.fwsc
 `fm1_install.py` needs `mido` and `python-rtmidi` (`pip3 install mido python-rtmidi`). It checks that the package
 is for the connected model. The web installer is for the FM-1 only for now.
 
+For bring-up there is a console build: a USB serial port instead of USB audio, with the read-only commands `smk`
+(the raw pads, faders, wheels, pedal, battery, buttons and encoders), `padtest`, `leds`, `status` and `help`:
+
+```sh
+MELODEE_CDC=1 MELODEE_USB_AUDIO=0 BOARD=smk37 MODEL=elite ./build.sh   # build/melodee-smk37-elite-console.fwsc
+```
+
+## If it does not start
+
+Two starts in a row that crash or hang within their first 30 seconds put the keyboard in update mode (the update
+loader Melodee keeps in flash): run `tools/fm1_install.py` with a package for your model again. If that loader is
+damaged too, the keyboard starts the chip's USB boot instead (a USB disk named `WL82 UBOOT`); then follow the
+recovery section of the fm1-to-smk37 guide, with your flash backup.
+
 ## Going back to the stock firmware
 
 Install the manufacturer's firmware package for your model with the manufacturer's updater. It works directly,

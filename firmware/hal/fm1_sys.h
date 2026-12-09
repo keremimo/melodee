@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
 /* FM-1 system HAL: P33 access, watchdog, reset reason, reboot / UBOOT entry
  * No vendor code; call with interrupts off
  * (no IRQs are enabled yet, so nothing else touches P33).
@@ -165,6 +166,19 @@ FM1_INLINE void fm1_core_reset(void)
     for (;;)
         ;
 }
+
+#if defined(BOARD_SMK37) && BOARD_SMK37
+/* SMK-37: ask the boot stub for its rescue (the staged update loader; the stub falls back to UBOOT itself), then a
+ * core reset. The word is the stub's first one (app.ld: 0x01C7C000, kept across warm resets); the request is
+ * stub_core.h's STUB_REQ_RESCUE ("REQR"). Before fm1_guard_enable only (no write limits then). */
+#define FM1_STUB_WORD_ADDR 0x01C7C000u
+#define FM1_STUB_REQ_RESCUE 0x52514552u
+FM1_INLINE void fm1_stub_rescue(void)
+{
+    *(volatile uint32_t *)FM1_STUB_WORD_ADDR = FM1_STUB_REQ_RESCUE;
+    fm1_core_reset();
+}
+#endif
 
 FM1_INLINE void fm1_enter_update(const uint8_t *parm)
 {

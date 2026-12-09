@@ -360,6 +360,7 @@ if core; then
     t "SMK-37 update loader: never BTIF/USRTRIM/USRFLASH/USR/key_mac, trimdat checked first" smk_ldr_test -DBOARD_SMK37=1 -Ifirmware/hal -- smk_ldr_tests
     t "SMK-37 store: 51-sector pool, owner tag, stock mapping released, STORAGE FULL" smk_store_test -DBOARD_SMK37=1 -Ifirmware/hal
     t "SMK-37 mapping: KEY VELOCITY, BEND RANGE, vibrato, outer keys, fader takeover and tone labels" smk_map_test
+    t "SMK-37 boot-loop rescue: the stub's update loader, the Elite record, UBOOT fall-backs" smk_rescue_test
     run "installer CLI (fm1_install.py) against a simulated FM-1" "$PY" tests/install_test.py
     run "ROM USB recovery: backup, protected regions, interrupted writes and transport failures" "$PY" tests/recovery_test.py
     run "recovery diagnostics: legacy and boot-protected retained RAM" "$PY" tests/retained_ram_test.py
