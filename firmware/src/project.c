@@ -586,6 +586,7 @@ static uint32_t cap_place(uint32_t src)                  /* where runtime track 
     return NTRK;
 }
 
+#include "../hal/fm1_flash_map.h"                  /* FL_JEDEC_OK (persist_boot); also for host tests that stub fm1_flash.h */
 #include "pattern_store.c"
 #if MELODEE_FLASH
 static void project_capture(project_t *p);
