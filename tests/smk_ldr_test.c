@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Host test of the update loader built for the SMK-37 (firmware/loader/ldr_core.c, -DBOARD_SMK37=1): a fake host
  * serves an SMK package over the SysEx protocol (as tests/ldr_test.c does for the FM-1); the "device" flash holds the
  * SMK's own areas with recognisable contents. Every erase and program is checked against what the SMK loader may

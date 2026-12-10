@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
- * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
- * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
+ * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 Pro port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* SMK-37 input HAL (SMK-37 Pro, SMK-37 Elite, MKE-P37: the same board): velocity keybed, buttons, encoders,
  * button LEDs, pads, faders, wheels. The FM-1 counterpart is fm1_input.h + fm1_adc.h; this header keeps their API
  * (fm1_in, fm1_input_init, fm1_input_tick, fm1_input_scan, fm1_enc_take, fm1_input_edges, fm1_input_note_edges,

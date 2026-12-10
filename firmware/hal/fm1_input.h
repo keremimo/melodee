@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 #include "../src/performance_options.h"
 /* FM-1 input HAL: key/button/encoder matrix and LEDs.
  *

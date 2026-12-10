@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Host test of the SMK-37 mapping arithmetic (firmware/src/smk_map.h): KEY VELOCITY, BEND RANGE, the vibrato, the
  * outer keys' places, the faders' soft takeover and values, FADER BANK B's tone labels.
  *   cc tests/smk_map_test.c */

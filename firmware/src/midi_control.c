@@ -2,7 +2,7 @@
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
  * Adapted from MIDI control contribution by ChanceTheMaker (2026).
  * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
- * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Shared USB/TRS channel controls. Included by seq.c after its input helpers.
  * USB and TRS intentionally share channel state, matching the existing routing.
  * A synth part has one live bend/wheel state; channels assigned to the same part

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
+ * SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* SMK-37 playing (smk37-port.yaml keys, wheels, pedal), audio ISR side; seq.c includes it after key_off.
  *
  * Velocity: every key and pad press carries the unit's own velocity (smk_input.h: the factory curves), shaped by

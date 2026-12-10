@@ -125,8 +125,8 @@ MIDI and USB audio. Not yet checked: the battery reading, the sustain pedal, and
 
 ## Credits
 
-SMK-37 port: M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous), after the Felucca SMK-37 layer and
-the fm1-to-smk37 guide.
+SMK-37 board layer: M. Geisler (genkigenki), from the Felucca SMK-37 branch and the fm1-to-smk37 guide. Melodee
+port: Glenn Thomas Davis (glennonymous). Melodee: Kerem Kilic (Ellic Studio).
 
 ## Misc notes
 

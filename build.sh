@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 # Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+# SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+# Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous)
 # Build Melodee on macOS (see BUILDING.md).
 #   ./build.sh [--release X.Y[.Z]] [--board fm1|smk37] [--model pro|elite|mke]
 #   BOARD            target board: fm1 (default) or smk37 (SMK-37 -> build/melodee-smk37.fwsc)

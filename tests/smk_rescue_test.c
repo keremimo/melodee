@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* SMK-37 boot-loop rescue (main.c fm1_cstart, BOARD_SMK37): two boots in a row that die in their first 30 s ask the
  * boot stub for its rescue (STUB_REQ_RESCUE in the rescue word, then a core reset) instead of the ROM's USB boot.
  * Checks, on the stub's SMK decision (stub_core.h with BOARD_SMK37, the Elite's record):

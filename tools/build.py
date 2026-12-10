@@ -3,7 +3,8 @@
 # Modifications Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 # Copyright (C) 2026 ChoralRoot FM-1 contributors
 # Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
-# SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous)
+# SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+# Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous)
 """Build Melodee: the app, the update loader and an installable .fwsc package.
 
   tools/build.py [--release X.Y[.Z][-suffix]] [--board fm1|smk37] [--model pro|elite|mke]

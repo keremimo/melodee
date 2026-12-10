@@ -4,6 +4,8 @@
 # Copyright (C) 2026 ChoralRoot FM-1 contributors
 # Marker and CRC compensation adapted from ChoralRoot FM-1 contributors (v0.16).
 # Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+# SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+# Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous)
 """Build a complete FM-1 update package (.fwsc) from scratch, with no vendor
 material in it:
 

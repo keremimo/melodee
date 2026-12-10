@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
+ * SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* SMK-37 panel extras (smk37-port.yaml buttons, faders, wheels, knobs.pages), main loop side; ui_input.c includes it.
  *
  * KNOB BANK: the selected part's sound on K5..K8: its first EDIT page; pressed again, its second (EDIT 1 / EDIT 2,

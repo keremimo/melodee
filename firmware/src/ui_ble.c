@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous) */
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Settings > Bluetooth: PRESETS/K2 chooses, OCT+/SAVE acts, OCT- returns. Mode CONNECT OUT lists what the scan
  * finds; VISIBLE lists nothing (Melodee is the one found).
  * The ongoing connection state and passkey stay in the shared header. */

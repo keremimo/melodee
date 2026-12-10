@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Host test of the SMK-37 store (firmware/src/storage.c built with -DBOARD_SMK37=1) against a simulated NOR flash:
  * the layout (smk37-port.yaml flash.store), the owner check at first boot, the stock key mapping's end marker, and
  * the one pool of 51 sectors filled by preset banks and projects up to STORAGE FULL, then read back. The fake flash
