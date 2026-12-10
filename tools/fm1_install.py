@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 # Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
-# SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous)
+# SMK-37 port: Copyright (C) 2026 M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous)
 """Install a Melodee package (.fwsc) on an FM-1 (or an SMK-37 Pro, SMK-37 Elite, MKE-P37) over USB-MIDI.
 
 The same update as the web installer (web/fm1ota.js): step 1, the

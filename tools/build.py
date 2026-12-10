@@ -52,6 +52,7 @@ import stack_budget  # noqa: E402
 STUB_XIP = 0x02000120
 STUB_LEN = fm1pkg_make.STUB_LEN
 APP_XIP = 0x02001000                # validated app body, after the boot stub
+APP_BODY_FLASH = 0x5000             # .. at flash 0x5000 (stub_core.h STUB_BODY_OFF): XIP = flash + 0x01FFC000
 APP_SLOT = fm1pkg_make.APP_SLOT
 LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"    # the file name the SPL looks for
@@ -308,7 +309,7 @@ def build_app(stub):
         raise SystemExit("resident audio requires MELODEE_SIZE=1 for the verified IR placement pass")
     elf = OUT / "melodee.elf"
     extra_ld = ["--defsym=AUDIO_RESIDENT=1"] if os.environ.get("MELODEE_RAM_AUDIO") == "1" else []
-    tc("pi32v2/bin/ld", "--gc-sections", *extra_ld, "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
+    tc("pi32v2/bin/ld", "--gc-sections", *extra_ld, "-T", app_ld(), OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
        OUT / "melodee.o", "-o", elf)
     for sect in ("text.bin", "data.bin", "ramtext.bin", "dsptext.bin", "dsptables.bin", "audiotext.bin"):
         (OUT / sect).unlink(missing_ok=True)
@@ -327,6 +328,10 @@ def build_app(stub):
     def symv(name):
         return int(re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M).group(1), 16)
     img = bytearray((OUT / "text.bin").read_bytes())
+    want = APP_XIP - APP_BODY_FLASH + RES_BASE + RES_HEAD   # .mres linked where this board's region's payload lies
+    if symv("_mres_start") != want:
+        raise SystemExit(f"build: .mres linked at {symv('_mres_start'):#x}, this board's resource payload is read at "
+                         f"{want:#x} (flash {RES_BASE + RES_HEAD:#x})")
     resources(img, symv)
     loads = (("ramtext.bin", "_rt_load"), ("dsptext.bin", "_dsp_load"), ("dsptables.bin", "_dt_load"),
              ("data.bin", "_data_load"), ("audiotext.bin", "_audio_load"))
@@ -360,6 +365,22 @@ def build_app(stub):
 
 RES_BASE, RES_SECTORS, RES_HEAD = 0xCB000, 21, 32     # firmware/src/res.c
 RES_BOARD = {"fm1": (0xCB000, 21), "smk37": (0xAB000, 16)}   # SMK: the top of the store window (res.c)
+
+
+def app_ld():
+    """the app's linker script: firmware/app.ld; another board's resource region (RES_BOARD) in a copy of it under
+    build/, with only the RES memory region moved (its XIP address, its length below the region's end)"""
+    if BOARD == "fm1":
+        return FW / "app.ld"
+    text = (FW / "app.ld").read_text()
+    old = "RES    (r)   : ORIGIN = 0x020C7020, LENGTH = 0x14FE0"
+    if text.count(old) != 1:
+        raise SystemExit("build: app.ld's RES region changed; update build.py app_ld")
+    origin = APP_XIP - APP_BODY_FLASH + RES_BASE + RES_HEAD
+    text = text.replace(old, f"RES    (r)   : ORIGIN = {origin:#010x}, LENGTH = {RES_SECTORS * 4096 - RES_HEAD:#x}")
+    out = OUT / f"app-{BOARD}.ld"
+    out.write_text(text)
+    return out
 
 
 def resources(img, symv):
