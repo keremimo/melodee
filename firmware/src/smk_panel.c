@@ -65,21 +65,25 @@ static void smk_knob_bank(void)
 }
 
 /* ------------------------------------------------------------------------------------------------ < / > --- */
+static uint32_t smk_btn_fam(uint32_t fam)          /* GLO's pages: the mixer and the GLO family (ui.c open_global) */
+{
+    return fam == FAM_TRK ? FAM_GLO : fam;
+}
 static void smk_page_step(int32_t d)
 {
     uint32_t n, i = ui.page, fam;
     if (ui.home || page_over)
         return;
-    fam = cur_page()->fam;
+    fam = smk_btn_fam(cur_page()->fam);
     for (n = 0; n < NPAGES; n++) {
         i = (i + (d > 0 ? 1u : NPAGES - 1u)) % NPAGES;
-        if (PAGES[i].fam == fam && page_visible(i))
+        if (smk_btn_fam(PAGES[i].fam) == fam && page_visible(i))
             break;
     }
     if (i == ui.page)
         return;
     ui.page = (uint8_t)i;
-    ui.fam_last[fam] = ui.page;
+    ui.fam_last[PAGES[i].fam] = ui.page;
     page_entered();
     ui.force = 1;
 }

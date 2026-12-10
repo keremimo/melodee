@@ -37,7 +37,7 @@ The FM-1's manual still applies; the SMK-37's controls map onto the FM-1's like 
 | SEQ PLAY / SEQ REC | PLAY / REC |
 | OCTAVE- / OCTAVE+ | OCT- / OCT+ |
 | KNOB BANK | the selected part's sound on K5..K8: its EDIT 1 page; again, EDIT 2; again, EDIT 1 (lit on EDIT 2) |
-| < / > | the previous / next page of the current page's button; in the menu, the previous / next row |
+| < / > | the previous / next page of the current page's button (GLOBE: MIXER and the GLO pages, in the order GLOBE visits them; HOME has no pages); in the menu, the previous / next row |
 | FADER BANK | what the faders set on parts 1..4 (lit off bank A): **A** LEVEL, **B** TONE (the engine's tone: SID and PROPHET CUT, DRUM TONE, FM6 MLVL; none on CZ-1 or a MIDI track), **C** SEND 1 (into shared FX 1), **D** SEND 2 (into shared FX 2) |
 | Faders 1..4 | parts 1..4 in the current bank. Soft takeover: a fader changes nothing until it reaches the value the parameter has (after a bank change, a knob turn or a new sound too); the top bar shows the part, the parameter and its value, and PICK UP with the way to move while it has not reached it |
 | Pitch wheel | pitch bend of the selected part, BEND RANGE in the menu (+-2 semitones unless set; FM6 and PROPHET use their patch's own bend range, as for MIDI). Also sent as MIDI |
