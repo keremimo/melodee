@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Melodee UI: the panel (Y_GRAPH .. Y_GRAPH + H_GRAPH) between the cards and the footer: a SURF area
  * (rounded, on BG) holding the page graphs (ADSR, LFO, steps, piano roll, drum grid, scale,
  * MOD, lists: presets, user presets, patterns, project slots, song), the HOME oscilloscope, the
@@ -156,7 +157,7 @@ static uint32_t pr_src(const track_t *t, uint32_t si, uint32_t len)   /* the ste
 static uint32_t pr_held(void)
 {
     uint32_t k, i, m = 0;
-    for (k = 0; k < 27u; k++)
+    for (k = 0; k < KB_N; k++)
         if (kb_chn[k] && kb_trk[k] == song.sel)
             for (i = 0; i < kb_chn[k]; i++) {
                 int32_t r = (int32_t)proll.lo + PR_ROWS - 1 - kb_chord[k][i];

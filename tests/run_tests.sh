@@ -192,6 +192,18 @@ old_to_new() {                                    # a package of another app (th
         "$PY" tools/fm1pkg_make.py "$OUT/old_app.bin" build/loader/ota.bin "$OUT/old.fwsc" >/dev/null &&
         "$OUT/ldr_test" "$OUT/old.fwsc" build/melodee.fwsc
 }
+smk_pkg() {                                       # an SMK-37 layout package from this build's binaries
+    "$PY" tools/fm1pkg_make.py --board smk37 build/melodee.bin build/loader/ota.bin "$OUT/smk_new.fwsc" \
+        --res build/melodee-res.bin >/dev/null
+}
+smk_ota_tests() {                                 # the app's M-UPGRADE entry built for each SMK-37 model
+    smk_pkg || return 1
+    for m in 0 1 2; do
+        $CC -DBOARD_SMK37=1 -DT_MODEL=$m -DOWN_PKG=1 -o "$OUT/ota_test_smk$m" tests/ota_test.c -lm &&
+            "$OUT/ota_test_smk$m" "$OUT/smk_new.fwsc" web/m-bootloader/fm1-uboot.fwsc || return 1
+    done
+}
+smk_ldr_tests() { smk_pkg && "$OUT/smk_ldr_test" "$OUT/smk_new.fwsc"; }
 powercut_tests() {
     "$PY" tests/boot_fixtures.py &&
         "$OUT/loader_powercut_test" build/host/boot-fixtures/legacy.fwsc build/melodee.fwsc \
@@ -343,6 +355,12 @@ if core; then
     t "M-UPGRADE entry (own loader and pinned boot installer)" ota_test -DOWN_PKG=1 -- "$OUT/ota_test" build/melodee.fwsc web/m-bootloader/fm1-uboot.fwsc
     t "installer crash report (read only)" installer_report_test
     t "update loader: other app -> this build" ldr_test -- old_to_new
+    t "SMK-37 flash map: allow-lists never reach the head, BTIF/USRTRIM, USR, key_mac" smk_flash_test -DBOARD_SMK37=1 -Ifirmware/hal
+    run "SMK-37 M-UPGRADE entry (Pro, Elite, MKE-P37): staging 0xBB000, own record, FM-1 packages refused" smk_ota_tests
+    t "SMK-37 update loader: never BTIF/USRTRIM/USRFLASH/USR/key_mac, trimdat checked first" smk_ldr_test -DBOARD_SMK37=1 -Ifirmware/hal -- smk_ldr_tests
+    t "SMK-37 store: 51-sector pool, owner tag, stock mapping released, STORAGE FULL" smk_store_test -DBOARD_SMK37=1 -Ifirmware/hal
+    t "SMK-37 mapping: KEY VELOCITY, BEND RANGE, vibrato, outer keys, fader takeover and tone labels" smk_map_test
+    t "SMK-37 boot-loop rescue: the stub's update loader, the Elite record, UBOOT fall-backs" smk_rescue_test
     run "installer CLI (fm1_install.py) against a simulated FM-1" "$PY" tests/install_test.py
     run "ROM USB recovery: backup, protected regions, interrupted writes and transport failures" "$PY" tests/recovery_test.py
     run "recovery diagnostics: legacy and boot-protected retained RAM" "$PY" tests/retained_ram_test.py

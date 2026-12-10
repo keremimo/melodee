@@ -25,6 +25,19 @@
  * the settings, any flash data, the app's .noinit. */
 #include <stdint.h>
 
+/* SMK-37 (BOARD_SMK37, build.py): the same decision, without the panel. The FM-1 panel code below drives PA9, PA10,
+ * PH6 and PH9 as outputs and PA2 low; on the SMK-37 PA9, PH6, PH8, PH9 and PA2 are key-matrix rows and PA10 an ADC
+ * mux input, never outputs (fm1-to-smk37 docs/01-hardware.md). So the SMK stub touches no GPIO at all: no rescue
+ * key (the app's STUB_REQ_RESCUE and a missing marker still lead to the loader), no blinks, no rail. Its staged
+ * loader and record are the SMK's (stub_core.h STUB_LDR_OFF, STUB_PARM_ID), its plain window starts at 0x9D000. */
+#if defined(BOARD_SMK37) && BOARD_SMK37
+#define SHW_SMK 1
+#define SHW_PLAIN_LO 0x9D000u                        /* hal/fm1_flash_map.h FL_PLAIN_LO, SMK */
+#else
+#define SHW_SMK 0
+#define SHW_PLAIN_LO 0x93000u                        /* hal/fm1_flash_map.h FL_PLAIN_LO, FM-1 */
+#endif
+
 #define R32(a) (*(volatile uint32_t *)(a))
 #define SHW_TICKS_PER_US 24u
 
@@ -84,6 +97,7 @@ static void shw_delay_us(uint32_t us)                /* fm1_delay_us */
         ;
 }
 
+#if !SHW_SMK
 /* ------------------------------------------------------------------ the panel rail (hal/fm1_lcd_hw.h) --- */
 /* PA2, the LCD's "backlight" line, active low. Found on the unit (2026-10-10): it enables a rail that also feeds
  * the two 595s and the LEDs. With it high (as the SPL leaves it: stub versions 1 and 2 read PA2 high at boot, and
@@ -188,6 +202,7 @@ static void shw_blink(uint32_t n, uint32_t ms)
     }
     shw_sr_word(0xFFFFu);
 }
+#endif /* !SHW_SMK: the FM-1 panel */
 
 /* ------------------------------------------------------------------ the plain XIP window (hal/fm1_flash.h) --- */
 #define SHW_SFCENC_CON (*(volatile uint8_t *)0x40300u)
@@ -196,13 +211,13 @@ static void shw_blink(uint32_t n, uint32_t ms)
 #define SHW_CACHE_CON R32(0x1EEE008u)
 #define SHW_XIP(off) (0x02000000u + (uint32_t)(off) - 0x4000u)   /* hal/fm1_xip.h FM1_XIP */
 
-/* fl_plain_window_init with its fl_inval: flash from 0x93000 reads undecrypted (the staged loader is stored
- * plain). Interrupts are off already and stay off (no cli / sti here) */
+/* fl_plain_window_init with its fl_inval: flash from SHW_PLAIN_LO (FM-1 0x93000, SMK 0x9D000) reads undecrypted
+ * (the staged loader is stored plain). Interrupts are off already and stay off (no cli / sti here) */
 static void shw_plain_window(void)
 {
-    uint32_t a = SHW_XIP(0x93000u) & ~31u, e = SHW_XIP(0x93000u) + (0x100000u - 0x93000u);
+    uint32_t a = SHW_XIP(SHW_PLAIN_LO) & ~31u, e = SHW_XIP(SHW_PLAIN_LO) + (0x100000u - SHW_PLAIN_LO);
     SHW_SFCENC_CON &= (uint8_t)~2u;
-    SHW_SFCENC_UNENC_L = SHW_XIP(0x93000u);
+    SHW_SFCENC_UNENC_L = SHW_XIP(SHW_PLAIN_LO);
     SHW_SFCENC_UNENC_H = 0x07FFFFFFu;
     SHW_SFCENC_CON |= 2u;
     while (!(SHW_CACHE_CON & 0x4000u))
@@ -262,6 +277,7 @@ static void shw_enter_update(const uint8_t *parm)    /* fm1_enter_update + fm1_c
 
 #define STUB_RAM ((volatile uint32_t *)0x01C7C000u)
 
+#if !SHW_SMK
 static uint32_t stub_key(void)                       /* stub_core.h stub_key_held: 32 samples, 48 ms, every boot */
 {
     uint32_t n, dn = 0, up = 0, idle = 0, pa = 0;
@@ -278,6 +294,7 @@ static uint32_t stub_key(void)                       /* stub_core.h stub_key_hel
     STUB_RAM[7] = pa;
     return stub_key_held(dn, up, idle);
 }
+#endif
 
 void stub_main(void)
 {
@@ -289,9 +306,13 @@ void stub_main(void)
     shw_wdt_arm();                                   /* first, as fm1_cstart: a hang below resets in 8 s */
     shw_time_init();
     t0 = SHW_T4_CNT;
+#if SHW_SMK
+    key = 0;                                         /* SMK-37: no panel access here (above), so no rescue key */
+#else
     shw_rail(1);                                     /* first: the key window's first 30 ms are its time to come up */
     shw_input_init();
     key = stub_key();
+#endif
     v.mark = (const uint8_t *)SHW_XIP(STUB_MARK_OFF);
     v.body = (const uint32_t *)SHW_XIP(STUB_BODY_OFF);
     v.ldr = (const uint8_t *)SHW_XIP(STUB_LDR_OFF);
@@ -303,12 +324,16 @@ void stub_main(void)
     if (r.decision == STUB_BOOT)
         return;                                      /* crt0_stub.S: the app's entry */
     if (r.decision == STUB_LOADER) {
+#if !SHW_SMK
         shw_blink(3, 80);                            /* three short: update mode follows (ota-FM-1 on USB) */
         shw_rail(0);                                 /* (the screen dark through update mode, as from a cold boot) */
+#endif
         stub_record(parm);
         shw_enter_update(parm);
     }
+#if !SHW_SMK
     shw_blink(1, 600);                               /* one long: the ROM's USB boot follows (the WL82 disk) */
     shw_rail(0);
+#endif
     shw_enter_uboot();
 }

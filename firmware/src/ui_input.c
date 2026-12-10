@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Melodee UI input: LEDs, knobs and buttons, SEQ step entry, panel setup. */
 static int pattern_keys_on(void);
 #include "ui_name.c"                                    /* NAME: naming user presets and projects */
@@ -9,6 +11,21 @@ static int pattern_keys_on(void);
 /* ----------------------------------------------------------- LEDs --- */
 /* The LED picture is built off-line and copied one byte per column: clearing
  * and relighting would let the 10 kHz scan catch the dark gap and flicker. */
+#if BOARD_SMK37
+/* SMK-37: one flag per id. Ids 0..18 are the button LEDs (smk_input.h); the note keys (no LEDs of their own) take
+ * LED_KEY0 + k: smk_leds shows the white keys F3..G5 on the 16 RGB pads (smk_input.h SMK_WHITE_NOTE) */
+#define LED_BUF 64u
+#define LED_KEY0 32u
+static void led_pos_init(void) {}
+static void led_put(uint8_t *nl, uint32_t id, int on)
+{
+    if (id < LED_BUF && on)
+        nl[id] = 1;
+}
+static int led_get(const uint8_t *nl, uint32_t id) { return id < LED_BUF && nl[id]; }
+#else
+#define LED_BUF FM1_NCOL
+#define LED_KEY0 14u                               /* the note keys' ids: 14..40 */
 static uint8_t led_pos[41];                        /* (col << 3) | row bit, 0xFF = none */
 
 static void led_pos_init(void)
@@ -34,6 +51,7 @@ static int led_get(const uint8_t *nl, uint32_t id)
     uint8_t q = led_pos[id];
     return q != 0xFF && ((nl[q >> 3] >> (q & 7u)) & 1u);
 }
+#endif
 
 static const uint8_t FAM_BTN[FAM_COUNT] = {B_HOME, B_ENV, B_LFO, B_SCL, B_EDIT, B_GLO, B_SAVE,
                                            B_ARP, B_SEQ, B_GLO, B_FX};   /* GLO: mixer + global settings; REC is transport */
@@ -436,9 +454,36 @@ static const uint8_t LIGHTS_MASK[LIGHTS_N] = {0, 7, 3, 1, 0};   /* the dim keys'
 static const uint8_t BREATH[8] = {0, 1, 3, 7, 0xFF, 7, 3, 1};
 static uint32_t breath_on(void) { return BREATH[(fm1_ms / 125u) & 7u] != 0xFFu; }
 
+#if BOARD_SMK37
+/* SMK-37: the picture of ui_leds on the panel (smk37-port.yaml pads: the FM-1's key LED picture, coloured as on the
+ * screen; idle dark). The 19 button LEDs are on / off: lit (nl) and breathing (nw, in its lit phase) show lit; the
+ * dim planes (nd, nb: something there, an idle button) have no LED level here and stay dark. The 16 RGB pads are
+ * the white keys F3..G5 (smk_input.h SMK_WHITE_NOTE, SMK_PAD_OF_WHITE) in the selected track's colour (T_THEME):
+ * lit full, breathing dark .. full and back (~1 s), something there (nd, nb) a sixteenth, the rest dark. */
+static void smk_leds(const uint8_t *nl, const uint8_t *nd, const uint8_t *nb, const uint8_t *nw)
+{
+    uint32_t c, th = T_THEME, br = (fm1_ms >> 2) & 0xFFu;
+    uint32_t r = (th >> 11) << 3 | (th >> 13), g = ((th >> 5) & 0x3Fu) << 2 | ((th >> 9) & 3u), b = (th & 0x1Fu) << 3 | ((th >> 2) & 7u);
+    br = br < 128u ? br * 2u : (255u - br) * 2u;        /* the breath: 0..254 over ~1 s */
+    for (c = 0; c < SMK_NLED; c++)
+        fm1_led[c] = (uint8_t)(nl[c] | (nw[c] && breath_on()));
+    if (smk_btn_free(SMK_BTN_FADER_BANK))
+        fm1_led[SMK_BTN_FADER_BANK] = smk_fbank != FB_LEVEL;   /* lit off bank A */
+    if (smk_btn_free(SMK_BTN_KNOB_BANK))
+        fm1_led[SMK_BTN_KNOB_BANK] = (uint8_t)smk_on_second();  /* lit on the sound's second EDIT page */
+    if ((int32_t)(fm1_ms - padled_hold_until) < 0)      /* (console padtest has them) */
+        return;
+    for (c = 0; c < SMK_NPAD; c++) {                    /* white key c on its pad */
+        uint32_t id = LED_KEY0 + SMK_WHITE_NOTE[c];
+        uint32_t lv = nl[id] ? 256u : nw[id] ? br + 2u : nd[id] | nb[id] ? 16u : 0u;
+        padled_set(SMK_PAD_OF_WHITE(c), (uint8_t)(r * lv >> 8), (uint8_t)(g * lv >> 8), (uint8_t)(b * lv >> 8));
+    }
+}
+#endif
+
 static void ui_leds(void)
 {
-    uint8_t nl[FM1_NCOL] = {0}, nd[FM1_NCOL] = {0}, nb[FM1_NCOL] = {0}, nw[FM1_NCOL] = {0};
+    uint8_t nl[LED_BUF] = {0}, nd[LED_BUF] = {0}, nb[LED_BUF] = {0}, nw[LED_BUF] = {0};
     uint32_t k, c, play, lights = settings_lights % LIGHTS_N, pdim = 0, pbr = 0;
     uint32_t fam = cur_fam();
     uint32_t armed = song.rec != 0u, rolling = song.playing != 0u, counting = (uint32_t)seq_counting();
@@ -472,14 +517,17 @@ static void ui_leds(void)
 #endif
     for (k = 0; k < 27u; k++) {
         uint32_t lv = play ? play_key_led(TSEL, k) : KL_OFF;   /* playing: the layout, MIDI's notes too (LIGHTS) */
-        led_put(nl, 14u + k, (int)(((c >> k) & 1u) || lv == KL_ON));
-        led_put(nd, 14u + k, lv == KL_DIM && lights != LIGHTS_OFF);
-        led_put(nb, 14u + k, (int)((pdim >> k) & 1u));  /* the patterns holding something: selectable, so lit with
+        led_put(nl, LED_KEY0 + k, (int)(((c >> k) & 1u) || lv == KL_ON));
+        led_put(nd, LED_KEY0 + k, lv == KL_DIM && lights != LIGHTS_OFF);
+        led_put(nb, LED_KEY0 + k, (int)((pdim >> k) & 1u));  /* the patterns holding something: selectable, so lit with
                                                          * LIGHTS OFF too (the buttons' plane) */
-        led_put(nw, 14u + k, (int)((pbr >> k) & 1u));
+        led_put(nw, LED_KEY0 + k, (int)((pbr >> k) & 1u));
     }
     for (k = 0; lights != LIGHTS_OFF && k < NB; k++)   /* the buttons glow when idle (one breathing: not under it) */
         led_put(nb, panel.btn[k], !led_get(nw, panel.btn[k]));
+#if BOARD_SMK37
+    smk_leds(nl, nd, nb, nw);
+#else
     fm1_led_dim_mask[0] = LIGHTS_MASK[lights];
     fm1_led_dim_mask[1] = BTN_DIM_MASK;
     fm1_led_dim_mask[2] = BREATH[(fm1_ms / 125u) & 7u];
@@ -489,6 +537,7 @@ static void ui_leds(void)
         fm1_led_dim[2][c] = breath_on() ? nw[c] : 0u;
         fm1_led[c] = nl[c];
     }
+#endif
 }
 
 /* ---------------------------------------------------------- input --- */
@@ -2346,6 +2395,9 @@ static void ui_input(void)
         else
             capture_take();
     }
+#if BOARD_SMK37
+    pressed = smk_panel_input(pressed, lay);            /* (the four SMK buttons: smk_panel.c) */
+#endif
     if (ui.menu) {
         momentary_restore();                                      /* HOME / SAVE / REC taps do nothing here */
         if (ui.save_t0)
@@ -2484,7 +2536,7 @@ static void ui_input(void)
             qsave_chord();
         qsave_poll();
     }
-    for (id = 0; id < 14u; id++) {
+    for (id = 0; id < FM1_NBTN; id++) {
         if (!((pressed >> id) & 1u))
             continue;
         if ((ui.step_mods >> id) & 1u)
@@ -2708,7 +2760,7 @@ static void ui_input(void)
     if (step_modifier_context()) {
         seq_entry_finish();                             /* final SELECT detent precedes key release */
         uint32_t released = ui.step_mods & ~fm1_in.buttons;
-        for (k = 0; k < 14u; k++) if ((released >> k) & 1u) {
+        for (k = 0; k < FM1_NBTN; k++) if ((released >> k) & 1u) {
             uint32_t bit = 1u << k;
             ui.step_mods &= (uint16_t)~bit;
             if (!(ui.step_used & bit)) {
@@ -2783,28 +2835,32 @@ static void panel_setup(void)
             if (fm1_ms - t0 > SETUP_IDLE_MS)
                 goto timeout;
         }
-        for (id = 0; id < 14u; id++)
+        for (id = 0; id < FM1_NBTN; id++)
             if (((p & ~used) >> id) & 1u)
                 break;
         panel.btn[i] = (uint8_t)id;
         used |= 1u << id;
     }
+#if BOARD_SMK37
+    used = 1u << SMK_ENC_MASTER;                        /* K1 stays MASTER (smk_input.h) */
+#else
     used = 0;
+#endif
     for (i = 0; i < NE; i++) {
         uint32_t e;
         int32_t st = 0;
         setup_show("TURN RIGHT", E_NAME[i]);
-        for (e = 0; e < 7u; e++)
+        for (e = 0; e < FM1_NENC; e++)
             fm1_enc_take(e);
         t0 = fm1_ms;
         for (;;) {
             fm1_wdt_feed();
             if (fm1_ms - t0 > SETUP_IDLE_MS)
                 goto timeout;
-            for (e = 0; e < 7u; e++)
+            for (e = 0; e < FM1_NENC; e++)
                 if (!((used >> e) & 1u) && (st = fm1_enc_take(e)) != 0)
                     break;
-            if (e < 7u)
+            if (e < FM1_NENC)
                 break;
         }
         panel.enc[i] = (uint8_t)e;

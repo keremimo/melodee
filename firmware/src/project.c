@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Projects: four slots in NOR, each holding 32 independent pattern banks.
  * FBKK (pattern_store.c) contains the FUN22 sound/current-pattern record below.
  * Hardware retains only slot names/occupancy in RAM; full records use one
@@ -586,6 +587,7 @@ static uint32_t cap_place(uint32_t src)                  /* where runtime track 
     return NTRK;
 }
 
+#include "../hal/fm1_flash_map.h"                  /* FL_JEDEC_OK (persist_boot); also for host tests that stub fm1_flash.h */
 #include "pattern_store.c"
 #if MELODEE_FLASH
 static void project_capture(project_t *p);
@@ -1439,12 +1441,13 @@ static void persist_boot(void)                    /* before settings_init / pane
     boot_work.state = 0;
     uint32_t f = irq_save();
     uint32_t jid = FL_FAR(fl_jedec_ram)();
-    flash_ok = (jid == 0x856014u || jid == 0xB36014u);    /* the expected 1 MiB parts (0x85 Puya, 0xB3 UCUN), else stay RAM-only */
+    flash_ok = FL_JEDEC_OK(jid);                          /* the expected 1 MiB parts (fm1_flash_map.h), else stay RAM-only */
     irq_restore(f);
     if (!flash_ok)
         return;
     fl_plain_window_init();                        /* flash above 0x93000 reads as plaintext through XIP
                                                     * (user sample sets are played from there) */
+    st_owner_check();                              /* SMK-37: another firmware's store cleared first (storage.c) */
     int moved = st_small_migrate(wire_take(), sizeof proj_wire_u);   /* preset banks still in old pairs: into the pool */
 #ifdef RES_BASE
     res_boot(moved == 0);                          /* the resource region (res.c) installed? */

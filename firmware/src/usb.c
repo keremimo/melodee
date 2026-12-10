@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* USB full-speed device on USB0: a
  * class-compliant USB-MIDI interface. All SIE traffic happens in one place,
  * usb_poll(), called from the TIMER5 ISR at 2 kHz, so INDEX is never shared
@@ -49,7 +50,12 @@ static uint8_t ep3rx[64 + 4] __attribute__((aligned(4)));
 /* serial rings: in = host -> console (ISR writes), out = console -> host (ISR reads) */
 #define CI_N 256u
 #define CO_N 2048u
+#if BOARD_SMK37
+static uint8_t cdc_in[CI_N] __attribute__((section(".pool"))),   /* SMK-37: .data/.bss is full; the pool is zeroed */
+    cdc_out[CO_N] __attribute__((section(".pool")));               /* at boot as .bss (main.c fm1_cstart) */
+#else
 static uint8_t cdc_in[CI_N], cdc_out[CO_N];
+#endif
 static volatile uint32_t ci_w, ci_r, co_w, co_r;
 static struct {
     uint8_t line[7];             /* line coding: just stored and echoed back */

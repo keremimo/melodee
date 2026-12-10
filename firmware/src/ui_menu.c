@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* Melodee menu (HOME held): COLOR, FONT (the type: RUBIK or PIXEL, ui.c TY_*), HOLD (the layer threshold), LIGHTS (the keys' and buttons'
  * glow: ui_input.c ui_leds), KNOB ACCEL (ui_input.c accel_by), USB AUDIO (IN+OUT, IN, OUT or OFF; usb.c ua_off_set),
  * USB INPUT (stereo master or four track stems; usb.c ua_tracks_set),
@@ -14,6 +15,9 @@
 /* ------------------------------------------------------------ menu --- */
 #define MENU_HEAD H_HEAD                 /* the menu's own title strip */
 enum { MI_COLOR, MI_FONT, MI_HOLD, MI_LIGHTS,
+#if BOARD_SMK37
+       MI_KEYVEL, MI_BEND,                     /* SMK-37: the keys' and pads' velocity, the pitch wheel's range */
+#endif
 #if MELODEE_USB_AUDIO
        MI_USB, MI_USB_INPUT, MI_USB_VOLUME,
 #endif
@@ -27,6 +31,9 @@ enum { MI_COLOR, MI_FONT, MI_HOLD, MI_LIGHTS,
        MI_CLICK, MI_CLICK_LEVEL, MI_COUNTIN, MI_PREVIEW, MI_ADD, MI_AUTOSAVE, MI_PICKER, MI_ACCEL, MI_HOME_SEL, MI_GLO_SEL, MI_TRACKS, MI_SCREEN, MI_PANEL, MI_ABOUT, MI_DESIGNER, MI_BACK,
        MI_COUNT };
 static const char *const MI_NAME[MI_COUNT] = {"COLOR", "FONT", "HOLD", "LIGHTS",
+#if BOARD_SMK37
+                                              "KEY VELOCITY", "BEND RANGE",
+#endif
 #if MELODEE_USB_AUDIO
                                               "USB AUDIO", "USB INPUT", "USB VOLUME",
 #endif
@@ -39,6 +46,9 @@ static const char *const MI_NAME[MI_COUNT] = {"COLOR", "FONT", "HOLD", "LIGHTS",
                                               "MIDI KNOBS", "MIDI MODE", "MIDI LEARN",
                                               "AUDIO CLICK", "CLICK LEVEL", "COUNT-IN", "NOTE PREVIEW", "CHORD ENTRY",
                                               "AUTOSAVE", "PICKER POPUPS", "KNOB ACCEL", "HOME SELECT", "GLO SELECT", "UNUSED TRACKS", "SCREEN OFF", "CALIBRATION", "ABOUT", "SOUND DESIGNER", "BACK"};
+#if BOARD_SMK37
+#include "smk_panel.c"                          /* SMK-37: KNOB BANK, FADER BANK, < >, faders, wheels, the settings */
+#endif
 #if MELODEE_USB_AUDIO
 /* USB AUDIO's four settings, as ua_off_want (UA_OFF_OUT | UA_OFF_IN) */
 static const char *const MI_USB_NAME[4] = {"IN+OUT", "IN", "OUT", "OFF"};
@@ -312,6 +322,14 @@ static void draw_menu(void)
                       i==MI_COUNTIN?(const char *const[]){"OFF","1 BAR","2 BARS"}[settings_countin%3u]:
                       i==MI_PREVIEW?(settings_preview?"ON":"OFF"):(settings_chord_add?"ADD":"HOLD");
                 if (i == MI_ACCEL) value = PREF_BITS & PREF_ACCEL_OFF ? "OFF" : "ON";
+#if BOARD_SMK37
+                if (i == MI_KEYVEL) value = SMK_KV_NAME[smk_keyvel % KV_N];
+                if (i == MI_BEND) {
+                    str_cpy(v, "+-", sizeof v);
+                    fmt_int(v + 2, SMK_BEND_SEMIS[smk_bend_ix % SMK_BEND_N]);
+                    value = v;
+                }
+#endif
                 if (i == MI_MIDI_KNOBS) value = MI_MIDI_KNOB_NAME[settings_midi_knobs % MK_PROFILES];
                 if (i == MI_MIDI_MODE) value = MI_MIDI_MODE_NAME[settings_midi_knob_mode % MK_MODES];
                 if (i == MI_MIDI_LEARN) {                   /* how many CCs are learned */
@@ -465,6 +483,18 @@ static void menu_input(uint32_t oct)                  /* oct: ui_input.c oct_tap
         /* KNOB 1 right ON, left OFF, OCT+ toggles. Not saved: the next boot is a device again (usb_host.c) */
         uh.want = (uint8_t)(s > 0 ? 1u : s < 0 ? 0u : !uh.want);
         ui.force = 1; ok = 0;                           /* (the row is not part of the menu's signature) */
+    }
+#endif
+#if BOARD_SMK37
+    if ((s || ok) && ui.menu == 1 && ui.menu_sel == MI_KEYVEL) {   /* KNOB 1 steps, OCT+ steps and wraps */
+        smk_pref_set(smk_step(smk_keyvel % KV_N, s, KV_N), smk_bend_ix);
+        ui.force = 1; ok = 0;
+    }
+    if ((s || ok) && ui.menu == 1 && ui.menu_sel == MI_BEND) {     /* +-1 .. +-12 in order of size */
+        uint32_t r = 0;
+        while (r + 1u < SMK_BEND_N && SMK_BEND_ORDER[r] != smk_bend_ix) r++;
+        smk_pref_set(smk_keyvel, SMK_BEND_ORDER[smk_step(r, s, SMK_BEND_N)]);
+        ui.force = 1; ok = 0;
     }
 #endif
     if ((s != 0 || ok) && ui.menu == 1 && ui.menu_sel == MI_LIGHTS) {

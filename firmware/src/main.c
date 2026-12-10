@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio)
- * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
+ * Portions Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
+ * SMK-37 board layer: Copyright (C) 2026 M. Geisler (genkigenki/makkuro)
+ * Melodee SMK-37 port: Copyright (C) 2026 Glenn Thomas Davis (glennonymous) */
 /* MELODEE boot and main loop. Boot order: WDT first, boot-loop guard, fatal vectors,
  * guards; then LCD, input (TIMER5 IRQ, 10 kHz), audio (ALNK0 IRQ). */
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
@@ -257,6 +259,13 @@ static void fm1_main(void)
     melodee_dbg.prev_rst = fm1_boot.p3_rst;
     fm1_input_init();
     fm1_adc_init();
+#if BOARD_SMK37 && MELODEE_FLASH
+    if (flash_ok)                                   /* the factory key / pad velocity curves (USRTRIM, read only) */
+        smk_trim_load(fm1_xip_ptr(SMK_TRIM_FLASH));
+#endif
+#if BOARD_SMK37
+    smk_pad_grid = 1;                               /* the pads: the steps in reading order (smk_input.h) */
+#endif
     panel_init();
     melodee_init();
 #if MELODEE_DUAL_CORE
@@ -280,7 +289,7 @@ static void fm1_main(void)
     fm1_guard_lock_top();
     fm1_irq_enable_all();
     fm1_delay_ms(30);
-    if ((fm1_in.buttons & 3u) == 3u) {
+    if ((fm1_in.buttons & FM1_OCT_BOTH) == FM1_OCT_BOTH) {
         panel_setup();                        /* OCT- + OCT+ held at power-on */
         settings_save();
     }
@@ -407,11 +416,22 @@ static void fm1_main(void)
 #endif
         settings_poll();                              /* queued settings save: only while stopped */
         melodee_dbg.stage = 2;
+#if BOARD_SMK37
+        smk_prefs_poll();                               /* KEY VELOCITY, BEND RANGE (smk_panel.c) */
+        smk_faders();
+        smk_wheels();
+#endif
         ui_leds();
+#if BOARD_SMK37
+        padled_flush();                                 /* the pads' colours, between LCD transfers */
+#endif
         ui_draw();
         melodee_dbg.stage = 9;
         while (fm1_ms - m < 15u) {                               /* ~60 UI frames/s at most */
             ui_input();
+#if BOARD_SMK37
+            smk_wheels();                               /* (bends follow the wheel, not the screen) */
+#endif
 #if MELODEE_OTA
             ed_service();                       /* editor replies without waiting for the next frame */
 #endif
@@ -455,6 +475,12 @@ void fm1_cstart(void)
     if (bootguard.failed >= 2u) {
         bootguard.failed = 0;
         bootguard.pending = 0;
+#if BOARD_SMK37
+        /* SMK-37: the boot stub's rescue instead of the ROM's USB boot, so the installer (any OS) can put a
+         * package back: the staged update loader (ota.c, flash 0xBB000) with the stock record; the stub falls back
+         * to UBOOT itself when that loader is not whole, or when the loader was already tried since the last boot */
+        fm1_stub_rescue();                      /* hal/fm1_sys.h */
+#endif
         fm1_enter_uboot();
     }
     fm1_irq_init();

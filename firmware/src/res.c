@@ -11,13 +11,24 @@
  * install (ui_boot.c).
  *   0xCB000  header: magic, length, CRC-32 of the payload, header CRC (written last: the commit record)
  *   0xCB020  payload: .mres as linked; the sector tails hold data too (build.py: none parses as an update record) */
+#if BOARD_SMK37
+/* SMK-37: the top of the store window, where the update loader may write (ldr_core.c LDR_RES_LO .. HI; build.py
+ * RES_BOARD): 16 sectors to 0xBAFFF, below the OTA staging 0xBB000 */
+#define RES_BASE 0xAB000u
+#define RES_SECTORS 16u
+_Static_assert(RES_BASE + RES_SECTORS * 4096u == FL_OTA_LO && RES_BASE >= FL_DATA_LO,
+               "SMK: the resource region ends at the OTA staging, inside the store window");
+#else
 #define RES_BASE 0xCB000u
 #define RES_SECTORS 21u                               /* to 0xDFFFF: room for more data later */
+#endif
 #define RES_HEAD 32u
 #define RES_MAGIC 0x3153524Du                       /* MRS1 */
 typedef struct { uint32_t magic, len, crc, rsv[4], hcrc; } res_hdr_t;
 _Static_assert(sizeof(res_hdr_t) == RES_HEAD, "resource commit record");
+#if !BOARD_SMK37
 _Static_assert(RES_BASE + RES_SECTORS * ST_SECTOR == FL_DATA_HI, "the region ends at the OTA staging");
+#endif
 extern const uint8_t _mres_start[], _mres_end[];
 static uint8_t *wire_take(void);                       /* project.c: the main loop's staging RAM */
 /* build.py finds this by name and writes the payload's length and CRC-32 into the image */
