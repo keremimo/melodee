@@ -101,7 +101,7 @@ recovery section of the fm1-to-smk37 guide, with your flash backup.
 
 Install the manufacturer's firmware package for your model with the manufacturer's updater. It works directly,
 because the installed package keeps the keyboard's model name. `tools/fm1_install.py` also knows the stock SMK-37
-Pro V016 package.
+Pro V016 package; on an SMK-37 Elite or MKE-P37, use the manufacturer's updater (or the installer with `--force`).
 
 ## Safety
 
