@@ -36,6 +36,7 @@ For a black-screen device already in ROM UBOOT, use the
 Multi-engine synthesizer and sequencer firmware for the M-VAVE FM-1. Current stable release:
 **[Melodee 1.6.1](https://github.com/keremimo/melodee/releases/tag/v1.6.1)**
 ([release notes](docs/RELEASE_1.6.1.md)).
+Also builds for the M-VAVE SMK-37 Pro, SMK-37 Elite and MKE-P37 keyboards (beta): see [SMK37.md](SMK37.md).
 
 Four internal synth/MIDI parts plus four dedicated MIDI tracks, 64-section songs with timed
 punch FX, 32 projects, USB Host input/output, Bluetooth MIDI, AUTO/AUTO2 harmony and a shared
