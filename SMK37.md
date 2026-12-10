@@ -118,12 +118,50 @@ Pro V016 package.
 
 ## Not yet checked on a keyboard
 
-Host tests cover the storage layout, the update path, the installers and the mapping arithmetic (tests/smk_*). These
-need a keyboard: the velocity feel, the pads' hits and colours, the encoders' direction, the screen, the faders'
-travel and pickup, the wheels' calibration and the vibrato, the pedal's polarity (it is taken from its rest at
-power-on), KNOB BANK and < / > on every engine's pages, and the battery reading.
+Host tests cover the storage layout, the update path, the installers and the mapping arithmetic (tests/smk_*).
+Checked on an SMK-37 Elite (flash chip 0xB36014, December 2026): keys and velocity, pads and their colours, K1-K8,
+the buttons, KNOB BANK, < / >, the faders, both wheels, the menu, saving projects and sounds, USB and Bluetooth
+MIDI, USB audio and the battery reading. Not yet checked: the sustain pedal, and the SMK-37 Pro and MKE-P37.
 
 ## Credits
 
 SMK-37 port: M. Geisler (genkigenki/makkuro), Glenn Thomas Davis (glennonymous), after the Felucca SMK-37 layer and
 the fm1-to-smk37 guide.
+
+## Misc notes
+
+Things worth knowing in daily use, found while bringing the port up.
+
+**USB audio on a Mac (Logic Pro and others)**
+
+- The keyboard is a USB sound card as well as a MIDI controller, at 44.1 kHz only. The Mac's Sound settings list it
+  as **Melodee FM-1** (the firmware's USB name); MIDI shows it as **Melodee SMK-37**. The console package has no
+  USB audio.
+- In Logic, set both **Input Device** and **Output Device** to **Melodee FM-1** (Logic Pro > Settings > Audio) and
+  listen through the keyboard's headphone jack. With the keyboard as input and the Mac's own headphones as output,
+  two clocks meet and the sound comes through in short broken pieces.
+- On a software instrument track you hear two sounds: Melodee's own part and Logic's instrument, because the keys
+  both play Melodee and send MIDI. Pull that part's fader down (bank A, LEVEL), or set the part to MIDI TRACK in
+  the sound browser, which makes no sound of its own. Recordings hold only Logic's instrument either way.
+
+**K1 (MASTER) and the Mac's volume**
+
+- K1 sets the volume of Melodee's own sound only. Sound from the Mac through the keyboard follows the Mac's volume
+  slider, not K1.
+- If an app plays the keyboard's input back out to the keyboard, you hear your playing twice: Logic with Input
+  Monitoring on a track whose input is Melodee, or a QuickTime Player audio recording window with its volume raised.
+  The copy coming back from the Mac is taken before MASTER and follows the Mac's volume, so K1 then seems not to go
+  all the way down, or to do nothing at all with the Mac at full volume. Turn Input Monitoring off, or quit
+  QuickTime (any open recording window counts).
+- If K1 still seems stuck after closing those apps, switch the keyboard off and on.
+
+**Menu and pages**
+
+- The menu opens while PATCH is **held**; a tap goes HOME. In the menu, < / > move between rows.
+- HOME has a single page, so < / > do nothing there.
+
+**Older builds**
+
+- Builds made before this port knew only some SMK-37 flash chips. On a keyboard with chip 0xB36014 they run
+  without storage: saving seems to work but nothing is kept, and updates are refused ("0 requests"). This port
+  supports that chip.
