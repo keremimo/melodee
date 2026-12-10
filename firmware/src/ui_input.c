@@ -454,8 +454,8 @@ static const uint8_t BREATH[8] = {0, 1, 3, 7, 0xFF, 7, 3, 1};
 static uint32_t breath_on(void) { return BREATH[(fm1_ms / 125u) & 7u] != 0xFFu; }
 
 #if BOARD_SMK37
-/* SMK-37: the picture of ui_leds on the panel (smk37-port.yaml pads: what the FM-1 key LEDs showed, in the screen's
- * colours; idle dark). The 19 button LEDs are on / off: lit (nl) and breathing (nw, in its lit phase) show lit; the
+/* SMK-37: the picture of ui_leds on the panel (smk37-port.yaml pads: the FM-1's key LED picture, coloured as on the
+ * screen; idle dark). The 19 button LEDs are on / off: lit (nl) and breathing (nw, in its lit phase) show lit; the
  * dim planes (nd, nb: something there, an idle button) have no LED level here and stay dark. The 16 RGB pads are
  * the white keys F3..G5 (smk_input.h SMK_WHITE_NOTE, SMK_PAD_OF_WHITE) in the selected track's colour (T_THEME):
  * lit full, breathing dark .. full and back (~1 s), something there (nd, nb) a sixteenth, the rest dark. */

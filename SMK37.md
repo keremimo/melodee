@@ -40,10 +40,10 @@ The FM-1's manual still applies; the SMK-37's controls map onto the FM-1's like 
 | < / > | the previous / next page of the current page's button (GLOBE: MIXER and the GLO pages, in the order GLOBE visits them; HOME has no pages); in the menu, the previous / next row |
 | FADER BANK | what the faders set on parts 1..4 (lit off bank A): **A** LEVEL, **B** TONE (the engine's tone: SID and PROPHET CUT, DRUM TONE, FM6 MLVL; none on CZ-1 or a MIDI track), **C** SEND 1 (into shared FX 1), **D** SEND 2 (into shared FX 2) |
 | Faders 1..4 | parts 1..4 in the current bank. Soft takeover: a fader changes nothing until it reaches the value the parameter has (after a bank change, a knob turn or a new sound too); the top bar shows the part, the parameter and its value, and PICK UP with the way to move while it has not reached it |
-| Pitch wheel | pitch bend of the selected part, BEND RANGE in the menu (+-2 semitones unless set; FM6 and PROPHET use their patch's own bend range, as for MIDI). Also sent as MIDI |
+| Pitch wheel | bends the selected part's pitch, BEND RANGE in the menu (+-2 semitones unless set; FM6 and PROPHET use their patch's own bend range, as for MIDI). Also sent as MIDI |
 | Mod wheel | the selected part's mod wheel (CC1: the MOD matrix's MODW; FM6's wheel assign and PROPHET's LFO amount as on those instruments), and on SID and CZ-1 parts a vibrato (5.5 Hz, up to +-1/2 semitone). Also sent as MIDI |
 | Pedal | sustain on the part selected when it went down; CC64 is sent as MIDI too, so a MIDI track's notes are held by the receiver |
-| OCTAVE- + OCTAVE+ held at power-on | HARDWARE CALIBRATION: teach the buttons and knobs again (it asks for them by their SMK names) |
+| Switch on while holding OCTAVE- and OCTAVE+ | HARDWARE CALIBRATION: teach the buttons and knobs again (it asks for them by their SMK names) |
 | OCTAVE- + OCTAVE+ held 5 s | UBOOT (update mode), as on the FM-1 |
 
 Menu (PATCH held), SMK-37 only:
@@ -121,7 +121,7 @@ Pro V016 package; on an SMK-37 Elite or MKE-P37, use the manufacturer's updater 
 Host tests cover the storage layout, the update path, the installers and the mapping arithmetic (tests/smk_*).
 Checked on an SMK-37 Elite (flash chip 0xB36014, December 2026): keys and velocity, pads and their colours, K1-K8,
 the buttons, KNOB BANK, < / >, the faders, both wheels, the menu, saving projects and sounds, USB and Bluetooth
-MIDI, USB audio and the battery reading. Not yet checked: the sustain pedal, and the SMK-37 Pro and MKE-P37.
+MIDI and USB audio. Not yet checked: the battery reading, the sustain pedal, and the SMK-37 Pro and MKE-P37.
 
 ## Credits
 
@@ -160,8 +160,7 @@ Things worth knowing in daily use, found while bringing the port up.
 - The menu opens while PATCH is **held**; a tap goes HOME. In the menu, < / > move between rows.
 - HOME has a single page, so < / > do nothing there.
 
-**Older builds**
+**Earlier SMK-37 builds**
 
-- Builds made before this port knew only some SMK-37 flash chips. On a keyboard with chip 0xB36014 they run
-  without storage: saving seems to work but nothing is kept, and updates are refused ("0 requests"). This port
-  supports that chip.
+- On the SMK-37 Elite this port was tested on (flash chip 0xB36014), an earlier Melodee SMK-37 build (1.4.5) did
+  not keep saved projects. This port supports that flash chip, and saving works on that keyboard.
