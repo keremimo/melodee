@@ -68,6 +68,9 @@ void fm1_timer5_irq(void)
         owed &= ~2u;
     }
 #endif
+#if MELODEE_BLE
+    if (!melodee_dbg.in_audio) mel_ble_drain();
+#endif
     if (melodee_dbg.in_audio) {
         melodee_dbg.nested++;
         t5_nested_ticks += fm1_ticks() - t0;
@@ -160,12 +163,15 @@ static void melodee_init(void)
  * reads from RAM only, so each row is expanded into lcd_fillbuf (one row) and sent; the palette is already in the
  * panel's byte order. `sub` is kept for the callers (STARTING UP / LIVE PERFORMANCE) but the picture has no room for it. */
 #include "splash_img.h"
+#include "splash_lz.h"
+_Static_assert(SPLASH_RLE_N <= sizeof cv_primary, "splash fits the canvas");
 static void splash_draw(const char *sub)
 {
-    const uint8_t *p = SPLASH_RLE;
+    const uint8_t *p = (const uint8_t *)cv_primary;   /* unpacked into the idle canvas */
     uint32_t x, y, c = 0, left = 0;
     (void)sub;
     lcd_sync();
+    lz_unpack((uint8_t *)cv_primary, SPLASH_LZ, SPLASH_RLE_N);
     lcd_window(0, 0, 239, 239);
     for (y = 0; y < 240u; y++) {
         lcd_sync();                               /* the previous row's DMA must finish before its buffer changes */
@@ -191,6 +197,23 @@ static void splash_draw(const char *sub)
     }
 }
 
+#if MELODEE_BLE
+static int mel_ble_flash_read(void *ctx, uint32_t off, uint8_t *dst, uint32_t n)
+{
+    (void)ctx;
+    /* Read only. Never erase or write a stock VM candidate. */
+    if (off > 0x100000u || n > 0x100000u - off) return -1;
+    return st_read(off, dst, n);
+}
+static void mel_ble_radio_start(const struct ble_rf_trims *t)
+{
+    uint32_t ie = fm1_icfg(); fm1_irq_off();
+    audio_silence();
+    /* No render can start while IRQs are off; CPU1 is in its resident idle loop. */
+    ble_hw_wl82_start(t);
+    fm1_icfg_set(ie);
+}
+#endif
 static void fm1_main(void)
 {
     int32_t knob = 512 * 16;
@@ -201,6 +224,12 @@ static void fm1_main(void)
     lcd_sync();
     dsp_tables_init();                        /* the RAM lookup tables (FM6), before anything renders */
     persist_boot();
+#if MELODEE_BLE
+#if MELODEE_FLASH
+    ble_save_load();
+#endif
+    mel_ble_boot();
+#endif
 #if MELODEE_OTA
     if (flash_ok && boot_work.state != 2u)
         ota_boot_cleanup();                             /* staging area left by an update */
@@ -355,6 +384,14 @@ static void fm1_main(void)
         ui_input();
         glo_poll();                                     /* a kept GLO value changed: the settings, later */
         settings_poll();                              /* queued settings save: only while stopped */
+#if MELODEE_BLE
+        ble_boot_poll();
+        mel_ble_poll();
+        ble_pin_poll();
+#if MELODEE_FLASH
+        ble_save_poll();
+#endif
+#endif
         melodee_dbg.stage = 2;
         ui_leds();
         ui_draw();

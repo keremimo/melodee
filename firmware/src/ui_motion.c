@@ -10,7 +10,7 @@
 static struct { uint8_t lane, first; uint32_t sig; } mo;
 static int16_t mo_cell;                                 /* (the sheet's lane: its parameter) */
 
-static int motion_page(void) { return !ui.home && !ui.menu && !ui.layer && cur_page()->graph == GR_MOTION; }
+static int motion_page(void) { return !ui.home && !ui.menu && !ui.layer && (MELODEE_SEQ && cur_page()->graph == GR_MOTION); }
 /* the parameters with events on the selected track's pattern, by id; their number */
 static uint32_t mo_lanes(uint16_t *ids)
 {

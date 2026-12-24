@@ -426,6 +426,7 @@ static void jam_loop(void)
 static void rec_finish(track_t *t);
 static void rec_note(track_t *t, uint32_t note, uint32_t vel)
 {
+    if (!MELODEE_SEQ) return;
     if (seq_erase_active(t)) return;
     uint32_t len = t->p[P_SLEN] > 0 ? (uint32_t)t->p[P_SLEN] : 1u, k;
     uint32_t next = t->seq_pos == 0x7FFFFFFFu;      /* Start and the note in one block: step 0 fires after it */
@@ -1064,7 +1065,7 @@ static void seq_grid_tick(track_t *t, uint32_t n)
         else
             t->seq_off -= n;
     }
-    if (!song.playing)
+    if (!MELODEE_SEQ || !song.playing)
         return;
     if (t->rh_n)
         t->rh_elapsed += n;
@@ -1175,7 +1176,7 @@ static int rec_note_start(track_t *t)
 static void seq_advance(uint32_t n)
 {
     uint32_t i, beat = seq_beat_samples();
-    chain_tick(n);
+    if (MELODEE_SEQ) chain_tick(n);
     for (i = 0; i < NTRK; i++)
         seq_tick(&trk[i], n);
     for (i = 0; i < NPART; i++)
@@ -1187,6 +1188,22 @@ static void seq_advance(uint32_t n)
         if(song.playing && click_wanted())click_req=beat_n?1:2;
     }
 }
+
+#if MELODEE_BLE
+static void midi_ble_release_all(void)       /* the link dropped: its note-offs will never arrive */
+{
+    for (uint32_t ch = 0; ch < 16u; ch++) {
+        if (midi_pedal_ble & (1u << ch)) midi_pedal_up(ch);
+        for (uint32_t note = 0; note < 128u; note++)
+            if (mn_get(ch, note) && (midi_owner_ble[ch][note >> 5] & (1u << (note & 31u)))) {
+                midi_ch[ch].pedal = 0;
+                midi_release(ch, note);
+            }
+    }
+    midi_pedal_ble = 0;
+    memset(midi_owner_ble, 0, sizeof midi_owner_ble);
+}
+#endif
 
 /* everything that happens between two rendered blocks */
 static void events_block(uint32_t n)
@@ -1221,6 +1238,15 @@ static void events_block(uint32_t n)
     }
     pr = panic_req;
     panic_req = 0;
+#if MELODEE_BLE
+    static uint32_t ble_discard_until;
+    static uint8_t ble_discard;
+    if (midi_ble_lost) {
+        midi_ble_lost = 0; ble_discard_until = mi_w; ble_discard = 1;
+        midi_ble_release_all();
+        if (midi_clock.mode == 3u) { seq_stop(); midi_clock_mode(0); clock_mode = 0; }
+    }
+#endif
     if (midi_in_overflow) {                            /* a lost note-off must never leave a held note */
         mi_r = mi_w;
         memset(midi_sel_on, 0, sizeof midi_sel_on);
@@ -1269,6 +1295,9 @@ static void events_block(uint32_t n)
         uint32_t d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
         uint32_t source = midi_in_source[at] ? midi_in_source[at] : 1u, ms = midi_in_ms[at];
         uint32_t time = midi_in_time[at];
+#if MELODEE_BLE
+        if (ble_discard && source == 3u && (int32_t)(mi_r - ble_discard_until) < 0) { mi_r++; continue; }
+#endif
         if (midi_render_timed && (int32_t)(time - midi_render_time) > 0)
             break;
         mi_r++;
@@ -1292,9 +1321,18 @@ static void events_block(uint32_t n)
         } else {
             if (clock_mode && song.playing)
                 seq_advance(midi_clock_advance(time));
+#if MELODEE_BLE
+            midi_from_ble = source == 3u;
+#endif
             midi_event(st, ch, d1, d2);
+#if MELODEE_BLE
+            midi_from_ble = 0;
+#endif
         }
     }
+#if MELODEE_BLE
+    if (ble_discard && (int32_t)(mi_r - ble_discard_until) >= 0) ble_discard = 0;
+#endif
     if(song.playing)resource_release(RES_NOTE_HISTORY);
     if (clock_mode) {
         if (song.playing) {

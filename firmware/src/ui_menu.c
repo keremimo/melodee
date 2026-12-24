@@ -11,13 +11,21 @@ enum { MI_COLOR, MI_HOLD, MI_LIGHTS,
 #if MELODEE_USB_AUDIO
        MI_USB, MI_USB_INPUT,
 #endif
-       MI_ACCEL, MI_SCREEN, MI_PANEL, MI_DESIGNER, MI_BACK,
+       MI_ACCEL, MI_SCREEN, MI_PANEL,
+#if MELODEE_DESIGNER
+       MI_DESIGNER,
+#endif
+       MI_BACK,
        MI_COUNT };
 static const char *const MI_NAME[MI_COUNT] = {"COLOR", "HOLD", "LIGHTS",
 #if MELODEE_USB_AUDIO
                                               "USB AUDIO", "USB INPUT",
 #endif
-                                              "KNOB ACCEL", "SCREEN OFF", "CALIBRATION", "SOUND DESIGNER", "BACK"};
+                                              "KNOB ACCEL", "SCREEN OFF", "CALIBRATION",
+#if MELODEE_DESIGNER
+                                              "SOUND DESIGNER",
+#endif
+                                              "BACK"};
 #if MELODEE_USB_AUDIO
 /* USB AUDIO's four settings, as ua_off_want (UA_OFF_OUT | UA_OFF_IN) */
 static const char *const MI_USB_NAME[4] = {"IN+OUT", "IN", "OUT", "OFF"};
@@ -71,6 +79,9 @@ static void draw_menu(void)
                             ua_off_want * 92821u + ua_tracks_want * 324161u +
 #endif
                             song.rec * 65537u + song.sel * 13u;
+#if MELODEE_BLE
+    if (ui.menu == 3) { draw_ble_page(); return; }
+#endif
     if (!ui.force && sig == ui.menu_sig)
         return;
     ui.menu_sig = sig;
@@ -141,6 +152,9 @@ static void enc_drop(void)                             /* knob turns nobody take
 
 static void menu_close(void)
 {
+#if MELODEE_BLE
+    mel_ble_scan(0);
+#endif
     settings_save();                                   /* palette / panel table, if changed */
     ui.menu = 0;
     ui.force = 1;
@@ -152,6 +166,9 @@ static void menu_input(uint32_t oct)                  /* oct: ui_input.c oct_tap
 {
     int32_t s;
     uint32_t ok = (oct >> 1) & 1u, back = oct & 1u;
+#if MELODEE_BLE
+    if (ui.menu == 3) { ble_page_input(oct); return; }
+#endif
     if (back) {
         menu_close();
         return;
@@ -215,9 +232,11 @@ static void menu_input(uint32_t oct)                  /* oct: ui_input.c oct_tap
             panel_setup();
             ui.force = 1;
             break;
+#if MELODEE_DESIGNER
         case MI_DESIGNER:
             menu_close();designer_open();
             break;
+#endif
         default:
             menu_close();
             break;

@@ -732,11 +732,11 @@ static uint32_t graph_sig(int play)
     if (ui.home)
         return h ^ (ui.frame / 2u);                  /* scope: redraw every other frame */
     h ^= (uint32_t)pg->graph * 131u + TSEL->eng_req + song.sel * 7777u + ui.page * 1291u;
-    if (pg->graph == GR_NONE || pg->graph == GR_ARP || pg->graph == GR_MOTION) h ^= ui.frame / 2u;
+    if (pg->graph == GR_NONE || pg->graph == GR_ARP || (MELODEE_SEQ && pg->graph == GR_MOTION)) h ^= ui.frame / 2u;
     for (i = 0; i < P_COUNT; i++)
         h = (h ^ (uint32_t)t->p[i]) * 16777619u;
     h ^= (uint32_t)TSEL->preset * 7u + (uint32_t)song.g[G_SLOT] * 13u + TSEL->user * 257u + up_gen * 7919u;
-    if (pg->graph == GR_ROLL && !grid_on()) {
+    if ((MELODEE_SEQ && pg->graph == GR_ROLL) && !grid_on()) {
         uint32_t chosen = notes_selected(t);
         notes_follow(t);
         h ^= bulk.on*37u + bulk.anchor*41u + bulk.end*43u;
@@ -765,9 +765,9 @@ static uint32_t graph_sig(int play)
         h ^= (ui.hot_t ? ui.hot_col + 1u : 0u) * 65537u;
     if (pg->scope == SC_ENGINE && t->eng_req % NENGINES == ENGI_FM6)   /* the patch (PAT's algorithm, levels, FB) */
         h ^= (fm6_pgen[(t - trk) % NTRK] + 1u) * 2246822519u + fm6_fn[(t - trk) % NTRK][FN_ENGINE] * 40503u;
-    if (pg->graph == GR_STEPS || pg->graph == GR_ROLL || pg->graph == GR_DRUMHIT) {
+    if (pg->graph == GR_STEPS || (MELODEE_SEQ && pg->graph == GR_ROLL) || (MELODEE_SEQ && pg->graph == GR_DRUMHIT)) {
         uint32_t ph = song.playing ? t->seq_idx : 0xFFFFu;
-        if (pg->graph != GR_STEPS && (ph / 16u != ui.bank || (!play && pg->graph == GR_ROLL)))
+        if (pg->graph != GR_STEPS && (ph / 16u != ui.bank || (!play && (MELODEE_SEQ && pg->graph == GR_ROLL))))
             ph = 0xFFFFu;                            /* the roll shows the cursor's bank only */
         h ^= steps_hash(t) + ph * 31u + ui.cursor * 7919u + ui.lane * 104723u + ui.bank * 613u;
     }

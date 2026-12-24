@@ -92,7 +92,7 @@ static volatile uint32_t so_w, so_r;
 static uint32_t midi_in_q[MQ], midi_out_q[MQ];
 static uint32_t midi_in_ms[MQ];
 static uint32_t midi_in_time[MQ];
-static uint8_t midi_in_source[MQ];                    /* 1 USB, 2 TRS */
+static uint8_t midi_in_source[MQ];                    /* 1 USB, 2 TRS, 3 BLE */
 static volatile uint32_t fm1_ms;                    /* also declared by core.h; parser-only host tests */
 static volatile uint32_t mi_w, mi_r, mo_w, mo_r;
 static volatile uint8_t midi_in_overflow;               /* audio ISR discards a broken stream and releases notes */
@@ -126,6 +126,12 @@ static int midi_enqueue(uint32_t pkt, uint32_t source)
 
 static void midi_out_event(uint32_t pkt)            /* from the audio ISR */
 {
+#if MELODEE_BLE
+    {   uint32_t ie = fm1_icfg(); fm1_irq_off();
+        (void)mel_ble_emit(pkt);                /* (drops by itself with no link) */
+        fm1_icfg_set(ie);
+    }
+#endif
     if (usb.config && mo_w - mo_r < MQ) {
         midi_out_q[mo_w % MQ] = pkt;
         RING_PUBLISH();

@@ -306,7 +306,7 @@ static void tracks_edit(uint32_t slot, int32_t steps)
 static void rec_tap(void)
 {
     uint8_t bit = (uint8_t)(1u << song.sel);
-    if (!ui.home && cur_page()->graph == GR_SONG && !(song.rec & bit)) {
+    if (!ui.home && (MELODEE_SEQ && cur_page()->graph == GR_SONG) && !(song.rec & bit)) {
         ui_message("[SEQ] TO RECORD");
         return;
     }
@@ -318,7 +318,7 @@ static void rec_tap(void)
         ui_message("WAITING FOR LOOP");
     else if ((song.rec & bit) && grid_on())
         ui_message("LANE KEYS RECORD");               /* (the white keys stay the steps) */
-    else if ((song.rec & bit) && !ui.home && cur_page()->graph == GR_ROLL)
+    else if ((song.rec & bit) && !ui.home && (MELODEE_SEQ && cur_page()->graph == GR_ROLL))
         ui_message("KEYS RECORD LIVE");               /* (seq_entry pauses while armed and playing) */
     else if (!(song.rec & bit))
         ui_message("REC OFF");
@@ -334,7 +334,7 @@ static void rec_play(void)
         ui_message("STOP TO RECORD");
         return;
     }
-    if (!ui.home && cur_page()->graph == GR_SONG) {
+    if (!ui.home && (MELODEE_SEQ && cur_page()->graph == GR_SONG)) {
         ui_message("[SEQ] TO RECORD");
         return;
     }
@@ -725,7 +725,7 @@ static void step_edit(uint32_t slot, int32_t steps)
 {
     if (slot == 0u) {                                   /* KNOB 1: the notes one by one, the steps (empty ones too) */
         if (!ui.entry_open) {
-            if (cur_page()->graph == GR_ROLL && !grid_on()) {if(bulk.on||ui.note_move||ui.note_copy)step_move_edit(steps);else notes_step_jog(steps);}
+            if ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) && !grid_on()) {if(bulk.on||ui.note_move||ui.note_copy)step_move_edit(steps);else notes_step_jog(steps);}
             else cursor_set(ui.cursor + steps);
         }
         return;
@@ -789,11 +789,11 @@ static void edit_param(uint32_t slot, int32_t steps)
         if (!ui.proj_new && ui.act == 4u) ui.act = 0;
         return;
     }
-    if (pg->graph == GR_PATGRID) {                      /* PATTERNS: KNOB k queues track k's (ui_stage.c) */
+    if ((MELODEE_SEQ && pg->graph == GR_PATGRID)) {                      /* PATTERNS: KNOB k queues track k's (ui_stage.c) */
         patgrid_edit(slot, steps);
         return;
     }
-    if (pg->graph == GR_SONG) {                       /* KNOB 1 the section, 2 the track, 3 its pattern there, 4 the
+    if ((MELODEE_SEQ && pg->graph == GR_SONG)) {                       /* KNOB 1 the section, 2 the track, 3 its pattern there, 4 the
                                                        * section's repeats (TAKE JAM: REC held) */
         if (slot == 0u) {
             ui.song_row = (uint8_t)clamp((int32_t)ui.song_row + steps, 0,
@@ -1017,7 +1017,7 @@ static void act_do(void)
         ui.force = 1;
         return;
     }
-    if (cur_page()->graph == GR_SONG) {
+    if ((MELODEE_SEQ && cur_page()->graph == GR_SONG)) {
         if (song.playing || seq_counting() || chain_busy()) transport_req = 2;
         else chain_play_ui();
         return;
@@ -1132,14 +1132,14 @@ static int step_page(void) { return !ui.home && (cur_page()->scope == SC_STEP ||
  * deletes), armed and playing too. EDIT held alone undoes instead of deleting. */
 static int step_modifier_context(void)
 {
-    return step_page() && (!drum_track(TSEL) || !grid_on() || (cur_page()->graph == GR_ROLL && live_rec_sel())) &&
+    return step_page() && (!drum_track(TSEL) || !grid_on() || ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) && live_rec_sel())) &&
            !ui.menu && !ui.confirm && !ui.ly && !name_on();
 }
 static uint32_t step_modifier_mask(void)                /* (EDIT: NOTES only) */
 {
     if (grid_on() && live_rec_sel()) return 1u << panel.btn[B_EDIT];
     return (1u << panel.btn[B_ENV]) | (1u << panel.btn[B_SCL]) |
-           (cur_page()->graph == GR_ROLL ? 1u << panel.btn[B_EDIT] : 0u);
+           ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) ? 1u << panel.btn[B_EDIT] : 0u);
 }
 
 /* An EDIT chord is not a delete tap. Remember it across page/track changes
@@ -1152,10 +1152,10 @@ static void step_edit_combo(void)
 
 static void step_length_edit(int32_t delta)
 {
-    if (cur_page()->graph == GR_ROLL && notes_selected(TSEL) < RECORD_MAX) { notes_event_edit(2, delta); return; }
+    if ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) && notes_selected(TSEL) < RECORD_MAX) { notes_event_edit(2, delta); return; }
     uint32_t at, n = 0;
     fm1_irq_off();
-    at = cur_page()->graph == GR_ROLL ? notes_manual_start(TSEL) : step_note_start(TSEL, ui.cursor);
+    at = (MELODEE_SEQ && cur_page()->graph == GR_ROLL) ? notes_manual_start(TSEL) : step_note_start(TSEL, ui.cursor);
     if (at < NSTEP)
         n = step_note_resize(TSEL, at, (int32_t)step_note_length(TSEL, at) + delta);
     fm1_irq_on();
@@ -1174,7 +1174,7 @@ static void step_move_edit(int32_t delta)
     if(bulk.on || ui.note_move || ui.note_copy || (ui.step_mods&(1u<<panel.btn[B_ENV]))) {
         note_move_snapped(delta,RECORD_UNIT/4u,ui.note_copy);ui.note_copy=0;return;
     }
-    if (cur_page()->graph == GR_ROLL && notes_selected(TSEL) < RECORD_MAX) { notes_event_edit(0, delta); return; }
+    if ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) && notes_selected(TSEL) < RECORD_MAX) { notes_event_edit(0, delta); return; }
     uint32_t at,to;fm1_irq_off();at=cur_page()->graph==GR_ROLL?notes_manual_start(TSEL):step_note_start(TSEL,ui.cursor);
     to=step_note_move(TSEL,at,delta);fm1_irq_on();
     if(to<NSTEP){uint8_t entry=ui.entry_open;cursor_set((int32_t)to);ui.entry_open=entry;ui_message(to==at?"NEXT NOTE":"NOTE MOVED");}
@@ -1270,8 +1270,8 @@ static void notes_delete_edit(void)
 static void step_delete_edit(void)
 {
     if(cur_page()->graph==GR_ROLL&&bulk.on){notes_bulk_delete();return;}
-    if (cur_page()->graph == GR_ROLL && notes_selected(TSEL) < RECORD_MAX) { notes_delete_edit(); return; }
-    if (cur_page()->graph == GR_ROLL) {
+    if ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) && notes_selected(TSEL) < RECORD_MAX) { notes_delete_edit(); return; }
+    if ((MELODEE_SEQ && cur_page()->graph == GR_ROLL)) {
         uint32_t start = notes_manual_start(TSEL);
         if (start < NSTEP && TSEL->step[start].n > 1u) {
             fm1_irq_off();
@@ -1646,7 +1646,7 @@ static void page_tap(uint32_t b)
         open_global();                                  /* MIXER -> GLOBAL -> SYSTEM -> MIXER */
         return;
     }
-    if (b == B_EDIT && song.seq_mode && !ui.home && cur_page()->graph == GR_ROLL) {   /* the DRUM grid: EDIT clears
+    if (b == B_EDIT && song.seq_mode && !ui.home && (MELODEE_SEQ && cur_page()->graph == GR_ROLL)) {   /* the DRUM grid: EDIT clears
                                                          * the step (synth STEP: a step modifier, ui_input) */
         if (chain_busy()) { ui_message("STOP TO EDIT"); return; }
         if (live_rec_sel() && notes_have_recording(TSEL)) { ui_message("STOP RECORDING"); return; }
@@ -1719,7 +1719,7 @@ static int step_gesture(int32_t s)
 static void seq_erase_update(uint32_t pressed)
 {
     uint32_t ed = 1u << panel.btn[B_EDIT], rec = 1u << panel.btn[B_REC];
-    int context = !ui.home && cur_page()->graph == GR_ROLL && !ui.menu && !ui.confirm &&
+    int context = !ui.home && (MELODEE_SEQ && cur_page()->graph == GR_ROLL) && !ui.menu && !ui.confirm &&
                   !name_on() && !ui.ly && live_rec_sel() && !chain_busy();
     if ((pressed & ed) && context) {
         ui.erase_gesture = 1;
@@ -1752,7 +1752,7 @@ static void page_knob(uint32_t k, int32_t s)
     int16_t *hv;
     if (ui.home || pg->scope == SC_STEP || pg->scope == SC_TRK || ((pg->scope==SC_DRUM || pg->scope==SC_DRUMHIT) && pg->id[k]!=255) || page_desc(pg, k, &hv) ||
         (pg->graph == GR_USER && k == 0u) || (pg->graph == GR_MOD && k == 1u)
-        || pg->graph == GR_SONG || pg->graph == GR_PATGRID || pg->graph == GR_SCALE_PICKER || (scale_settings_page(pg) && k == 1u)
+        || (MELODEE_SEQ && pg->graph == GR_SONG) || (MELODEE_SEQ && pg->graph == GR_PATGRID) || pg->graph == GR_SCALE_PICKER || (scale_settings_page(pg) && k == 1u)
         || (pg->graph == GR_SLICES && k < 2u)) {       /* (not an empty column) */
         ui.hot_col = (uint8_t)k;
         ui.hot_t = 40;
@@ -1808,6 +1808,9 @@ static void ui_confirm_accept(void)
     uint32_t kind = ui.confirm;
     ui.confirm = 0;
     ui.force = 1;
+#if MELODEE_BLE
+    if (kind == CF_BLE_FORGET) { mel_ble_forget(); return; }   /* (ble_save_poll writes it) */
+#endif
     if(kind==CF_OLD_SETTINGS){settings_old_accept();settings_save();
     } else if(kind==CF_OLD_TEMPLATE){settings_old_accept();template_save();
     } else if(kind==CF_IMPORT){preset_old_allow(1);sysex_commit();preset_old_allow(0);
@@ -2219,6 +2222,14 @@ static void ui_input(void)
     if(bulk.on && !slot_kind() && !ui.home && cur_page()->graph==GR_ROLL && (oct&2u)){
         notes_bulk_sheet_open();oct=0;
     } else if((bulk.on||ui.note_move||ui.note_copy)&&(oct&1u)){bulk_clear();oct=0;}
+#if MELODEE_BLE
+    if (!ui.home && cur_page()->graph == GR_BLE && (oct & 3u)) {   /* GLO > BLUETOOTH: OCT+ edits, OCT- Stage */
+        if (oct & 2u)
+            ble_page_open();
+        else
+            go_home();
+    } else
+#endif
     if (list_on() && (oct & 2u)) {                      /* a list page: OCT+ the row's list, OCT- Stage */
         list_enter();
     } else if (list_on() && (oct & 1u)) {
@@ -2273,7 +2284,7 @@ static void ui_input(void)
     } else if (song.grid) {
         if (!seq_erase_active(TSEL)) grid_keys(notes);
         else seq_midi_events(0);
-    } else if (song.seq_mode && cur_page()->graph == GR_ROLL) {   /* NOTES */
+    } else if (song.seq_mode && (MELODEE_SEQ && cur_page()->graph == GR_ROLL)) {   /* NOTES */
         if (live_rec_sel()) {                           /* armed and playing: the keys and MIDI record live, */
             ui.entry_open = 0;                          /* not into the cursor step too */
             seq_midi_events(0);
@@ -2305,7 +2316,7 @@ static void ui_input(void)
          * PRESETS page only (never the steps); elsewhere (TRACKS too, where one records) a stray turn
          * would throw away the sound being edited */
         browse_turn(EN_PRESET, s);                       /* past the factory ones: user presets */
-    } else if (s && !ui.home && cur_page()->graph == GR_ROLL && !grid_on()) {
+    } else if (s && !ui.home && (MELODEE_SEQ && cur_page()->graph == GR_ROLL) && !grid_on()) {
         ui.note_zoom = (uint8_t)clamp((int32_t)ui.note_zoom + s, 0, 4);
         ui.force = 1;
     } else if (s && sec_on()) {                         /* an engine in sections: the next / previous one (FM6's
@@ -2337,7 +2348,7 @@ static void ui_input(void)
             continue;
         step_edit_combo();
         if(k<2u && bulk_jog(s))continue;
-        if (k == 0u && cur_page()->graph == GR_ROLL && step_gesture(s))   /* KNOB 1 too, as SELECT (ENV / SCL / a key
+        if (k == 0u && (MELODEE_SEQ && cur_page()->graph == GR_ROLL) && step_gesture(s))   /* KNOB 1 too, as SELECT (ENV / SCL / a key
                                                                          * held) */
             continue;
         page_knob(k, s);

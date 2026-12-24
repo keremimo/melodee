@@ -34,6 +34,15 @@
 #ifndef MELODEE_UART
 #define MELODEE_UART 1           /* TRS MIDI IN on UART1 / PH8 */
 #endif
+#ifndef MELODEE_BLE
+#define MELODEE_BLE 1            /* BLE-MIDI, one link, CONNECT OUT or VISIBLE (ported from Melodee 1.6.1) */
+#endif
+#ifndef MELODEE_DESIGNER
+#define MELODEE_DESIGNER 0       /* the guided sound designer: left out to make room for BLE */
+#endif
+#ifndef MELODEE_SEQ
+#define MELODEE_SEQ 0            /* sequencer playback, recording, motion and their pages: left out (room for BLE) */
+#endif
 #ifndef MELODEE_ID
 #define MELODEE_ID "FM-1_900"    /* package identity (build.py: the .fwsc marker string) */
 #endif
@@ -84,7 +93,15 @@
 /* ------------------------------------------------- MIDI, sequencer --- */
 #define MIDI_TIME_NOW() fm1_ticks()
 #define MIDI_TICKS_PER_MS (1000u * FM1_TICKS_PER_US)
+#if MELODEE_BLE
+#define RES_OK() 1              /* no resource region here: the radio program is linked into the app */
+#define MELODEE_RES
+#include "midi_ble.h"
+#endif
 #include "usb.c"
+#if MELODEE_BLE
+#include "midi_ble.c"
+#endif
 #if MELODEE_UART
 #include "midi_uart.c"
 #endif
@@ -98,6 +115,9 @@
 #include "icons.c"               /* parameter icons (MELODEE_ICONS), used by ui_draw.c */
 #include "ui_graph.c"
 #include "ui_draw.c"
+#if MELODEE_BLE
+#include "ui_ble.c"
+#endif
 #include "ui_menu.c"
 #include "ui_input.c"
 #include "ui_layer.c"              /* the quick layers (GLO SCL held) */
@@ -107,6 +127,9 @@
 #include "fm1_flash.h"
 #include "storage_hw.c"
 #include "storage.c"
+#endif
+#if MELODEE_BLE && MELODEE_FLASH
+#include "ble_save.c"            /* pairing and radio state, own A/B sectors */
 #endif
 #include "upreset.c"             /* user presets (RAM mirror; flash with MELODEE_FLASH) */
 #include "project.c"

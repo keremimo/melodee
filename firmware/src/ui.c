@@ -173,8 +173,12 @@ static struct {
     int16_t roll_bpm;            /* the BPM last drawn */
 } ui;
 
-static int designer_on(void) { return ui.designer_mode != 0; }
+static int designer_on(void) { return MELODEE_DESIGNER && ui.designer_mode != 0; }
 static void designer_open(void);
+#if MELODEE_BLE
+static void draw_ble_page(void);       /* ui_ble.c */
+static void ble_page_open(void);
+#endif
 static void designer_draw(void);
 static int designer_screen(void);
 static int designer_input(uint32_t pressed, uint32_t notes);
@@ -190,7 +194,7 @@ static void (*designer_quit)(int discard);   /* designer_close while it is open 
 
 enum { CF_NONE, CF_CLEAR_SEQ, CF_CLEAR_TRK, CF_OVR_PROJ, CF_OVR_USER,
        CF_DEL_ROW, CF_CLEAR_SONG, CF_INIT_SOUND, CF_CLEAR_MOTION, CF_ERASE_USER, CF_TAKE_JAM, CF_NEW_SONG, CF_ERASE_PROJ,
-       CF_DEL_PAT, CF_PASTE_PAT, CF_DISCARD_DESIGN, CF_IMPORT, CF_BULK_ERASE, CF_OLD_SETTINGS, CF_OLD_TEMPLATE };
+       CF_DEL_PAT, CF_PASTE_PAT, CF_DISCARD_DESIGN, CF_IMPORT, CF_BULK_ERASE, CF_OLD_SETTINGS, CF_OLD_TEMPLATE, CF_BLE_FORGET };
                                      /* ui.confirm: REC held on SEQ / ARP, on TRACKS; SAVE over a used slot; a pattern
                                       * over the user's steps; USER ERASE; PATTERNS: Delete pattern, Copy to over a
                                       * pattern in use */
@@ -239,11 +243,12 @@ static int native_page(uint32_t i, uint32_t fam)       /* page i: one of fam's n
 
 static int page_visible(uint32_t i)
 {
+    if (!MELODEE_SEQ && PAGES[i].fam == FAM_SEQ) return 0;
     if(PAGES[i].fam==FAM_FX && PAGES[i].scope==SC_TRACK && PAGES[i].id[0]==P_FXSEND)
         return song.g[G_FXMODE]!=0;
     if (list_gone(i))
         return 0;
-    if (PAGES[i].graph == GR_MOTION)                   /* MOTION: once there is motion (Kerem: an empty page; the one
+    if ((MELODEE_SEQ && PAGES[i].graph == GR_MOTION))                   /* MOTION: once there is motion (Kerem: an empty page; the one
                                                          * shown stays until it is left) */
         return motion_has_lanes(TSEL) || (!ui.home && ui.page == i);
     if (PAGES[i].fam == FAM_ENV && native_titles(FAM_ENV))   /* (the track's ADSR, ENV DEST: nothing there) */
@@ -375,7 +380,7 @@ static void step_clear(step_t *st)
  * steps: the grid shows a step's notes on their lanes (eng_drum.c step_lanes) and an edit makes the lane its
  * own (grid_own). Live recording on a DRUM track writes hits (seq.c rec_note) */
 static int notes_have_recording(const track_t *t);
-static int grid_on(void) { return !ui.home && !ui.menu && !ui.confirm && (cur_page()->graph == GR_ROLL || cur_page()->graph == GR_DRUMHIT) && drum_track(TSEL) && (cur_page()->scope==SC_DRUMHIT || !notes_have_recording(TSEL) || (song.playing && (song.rec & (1u << song.sel)))); }   /* (NOTES, DRUM HIT) */
+static int grid_on(void) { return !ui.home && !ui.menu && !ui.confirm && ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) || (MELODEE_SEQ && cur_page()->graph == GR_DRUMHIT)) && drum_track(TSEL) && (cur_page()->scope==SC_DRUMHIT || !notes_have_recording(TSEL) || (song.playing && (song.rec & (1u << song.sel)))); }   /* (NOTES, DRUM HIT) */
 
 /* black key place p (seq.c key_place) held, 0 = not */
 static int black_held(uint32_t p)
@@ -1170,7 +1175,7 @@ static uint32_t act_cols(void)                   /* the columns that are actions
     const page_t *pg = cur_page();
     if (ui.home)
         return 0;
-    if (pg->graph == GR_SONG)
+    if ((MELODEE_SEQ && pg->graph == GR_SONG))
         return 1u;                               /* PLAY / STOP (also the PLAY button; TAKE JAM: REC held) */
     if (pg->graph == GR_SLICES)
         return slice_page_ok() ? 12u : 0u;       /* SPLIT JOIN (a SLICE track only) */
@@ -1182,13 +1187,13 @@ static uint32_t act_cols(void)                   /* the columns that are actions
 /* the action OCT+ does: its column + 1, 0 = none picked yet */
 static uint32_t act_col(void)
 {
-    if (!ui.home && cur_page()->graph == GR_SONG) return 1u;
+    if (!ui.home && (MELODEE_SEQ && cur_page()->graph == GR_SONG)) return 1u;
     return ui.act;
 }
 
 static const char *act_name(uint32_t c)          /* column c's action (the footer hint) */
 {
-    if (cur_page()->graph == GR_SONG)
+    if ((MELODEE_SEQ && cur_page()->graph == GR_SONG))
         return song.playing || chain_busy() ? "STOP" : "PLAY";
     if (cur_page()->graph == GR_SLICES)
         return c == 3u ? "JOIN" : "SPLIT";
@@ -1201,7 +1206,7 @@ static int act_ready(void)
     uint32_t c = act_col();
     if (!c--)
         return 0;
-    if (cur_page()->graph == GR_SONG)
+    if ((MELODEE_SEQ && cur_page()->graph == GR_SONG))
         return song.playing || chain_busy() || chain_config.count;
 #if MELODEE_SLICE
     if (cur_page()->graph == GR_SLICES)

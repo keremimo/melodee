@@ -176,7 +176,7 @@ static void head_chip_text(char *b)
         else str_cpy(b, ENGINES[eng_idx(e)]->name, 16);
     } else if (sec_map_on()) {                          /* the map: the engine */
         str_cpy(b, ENGINES[e]->name, 16);
-    } else if (pg->graph == GR_ROLL && grid_on()) {     /* the drum grid */
+    } else if ((MELODEE_SEQ && pg->graph == GR_ROLL) && grid_on()) {     /* the drum grid */
         str_cpy(b, "STEP", 16);
     } else if (pg->graph == GR_FMEG) {                  /* FM6's EG RATE / LVL: "OP3 EG" */
         str_cpy(b, "OP1 EG", 16);
@@ -326,7 +326,7 @@ static void draw_head(void)
             head_pages(x + 6, 232 - cw - (low ? 20 : 0) - (page_sheet() ? 16 : 0));
         if (page_sheet())                               /* the page has a sheet (OCT+ held) */
             cv_text_r(232 - cw - 6 - (low ? 18 : 0), 2, &AF_S, "\x85", T_MID, T_BG);
-        if (!ui.home && cur_page()->graph == GR_PATGRID) {   /* PATTERNS: its name plain (the grid is in colour);
+        if (!ui.home && (MELODEE_SEQ && cur_page()->graph == GR_PATGRID)) {   /* PATTERNS: its name plain (the grid is in colour);
                                                               * Copy to: what goes where, in the theme's colour */
             cv_text_r(232, 4, &AF_X, ptc_on() ? chip : "patterns", ptc_on() ? T_THEME : T_MID, T_BG);
         } else {
@@ -582,7 +582,7 @@ static void draw_foot(void)
             str_cpy(ti + str_len(ti), "/", 4);
             fmt_int(ti + str_len(ti), (int32_t)n);
         }
-        if (pg->graph == GR_ROLL && !drum_track(t)) {  /* the piano roll: its tinted rows' scale ("C MIN") */
+        if ((MELODEE_SEQ && pg->graph == GR_ROLL) && !drum_track(t)) {  /* the piano roll: its tinted rows' scale ("C MIN") */
             str_cpy(ti, N_NOTE[(uint32_t)t->p[P_ROOT] % 12u], 4);
             str_cpy(ti + str_len(ti), " ", 4);
             str_cpy(ti + str_len(ti), N_SCALE[clamp(t->p[P_SCALE], 0, (int32_t)(sizeof N_SCALE / sizeof N_SCALE[0]) - 1)], 8);
@@ -606,7 +606,7 @@ static void draw_foot(void)
     }
     if (grid_on())
         sig += 0x51EDu + (uint32_t)black_held(GK_ACC) * 977u;
-    if (pg->graph == GR_ROLL) sig += (uint32_t)seq_erase_active(t) * 8191u + (uint32_t)live_rec_sel() * 113u + recording_generation * 7919u + ui.note_pick * 40503u + ui.note_zoom * 937u + ui.step_mods * 613u + bulk.on * 521u + ui.note_move * 197u + ui.note_copy * 317u;
+    if ((MELODEE_SEQ && pg->graph == GR_ROLL)) sig += (uint32_t)seq_erase_active(t) * 8191u + (uint32_t)live_rec_sel() * 113u + recording_generation * 7919u + ui.note_pick * 40503u + ui.note_zoom * 937u + ui.step_mods * 613u + bulk.on * 521u + ui.note_move * 197u + ui.note_copy * 317u;
     if (!ui.force && sig == ui.foot_sig)
         return;
     ui.foot_sig = sig;
@@ -618,7 +618,7 @@ static void draw_foot(void)
         kh[0] = (khint_t){KC_OCTUP, ha + 5};
         kh[1] = (khint_t){KC_OCTDN, hb + 5};
         cv_key_row(8, 232, 2, kh, 2, act_ready() ? 3u : 2u, T_BG);
-    } else if (pg->graph == GR_ROLL && !ui.home && !grid_on()) {
+    } else if ((MELODEE_SEQ && pg->graph == GR_ROLL) && !ui.home && !grid_on()) {
         char detail[24];
         str_cpy(detail, (ui.step_mods & (1u << panel.btn[B_ENV])) ? "ENV LENGTH / SLIDE" : ui.note_copy?"Copying..":bulk.on||ui.note_move?"Moving..":"K1 NOTE  PRE ZOOM", sizeof detail);
         cv_text_on(8, 2, &AF_S, detail, T_THEME, T_BG);
@@ -659,12 +659,12 @@ static void draw_foot(void)
                 cv_rrect(sx + 2, 12, 5, 3, 1, T_TEXT, T_BG);     /* the step sounding */
         }
     }
-    if (!ui.home && pg->graph == GR_ROLL && live_rec_sel()) {
+    if (!ui.home && (MELODEE_SEQ && pg->graph == GR_ROLL) && live_rec_sel()) {
         cv_key_hint(8, 19, KC_EDIT, seq_erase_active(t) ? "RELEASE TO STOP" : "HOLD TO ERASE", 1, T_BG);
         cv_blit(0, Y_FOOT);
         return;
     }
-    if (!ui.home && pg->graph == GR_ROLL && !grid_on()) {
+    if (!ui.home && (MELODEE_SEQ && pg->graph == GR_ROLL) && !grid_on()) {
         uint32_t start = notes_manual_start(t);
         int selected = notes_selected(t) < RECORD_MAX || (start < NSTEP && t->step[start].n);
         int moving=bulk.on||ui.note_move||ui.note_copy;
@@ -772,7 +772,7 @@ static void draw_columns(void)
         draw_column(3, "", val, unit[0] ? " %" : "", a ? VAL(3u) : T_DIM, RATIO(&TP[id + 2u], a), mod_src_icon(MS_OFF));
         return;
     }
-    if (cur_page()->graph == GR_ROLL && !grid_on()) {
+    if ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) && !grid_on()) {
         uint32_t chosen = notes_selected(TSEL), start = notes_manual_start(TSEL);
         const step_t *st = start < NSTEP ? &TSEL->step[start] : 0;
         int selected = chosen < RECORD_MAX || (st && st->n);
@@ -1017,6 +1017,12 @@ static void confirm_text(char *a, char *b)
         str_cpy(a, "REPLACE OLD SETTINGS?", 24);
         str_cpy(b, "Old settings/template replaced", 32);
         break;
+#if MELODEE_BLE
+    case CF_BLE_FORGET:
+        str_cpy(a, "FORGET BLE PAIRINGS?", 24);
+        str_cpy(b, "Saved devices are removed", 32);
+        break;
+#endif
     case CF_OLD_TEMPLATE:
         str_cpy(a, "REPLACE OLD TEMPLATE?", 24);
         str_cpy(b, "Old settings/template replaced", 32);
@@ -1079,7 +1085,7 @@ static void draw_confirm(void)
 static int own_screen(void)                             /* a page drawn whole by its own code, no cards or footer */
 {
     uint32_t g = cur_page()->graph;
-    return !ui.home && (g == GR_BROWSE || g == GR_PATGRID || g == GR_SONG || g == GR_SCALE_PICKER);
+    return !ui.home && (g == GR_BROWSE || g == GR_PATGRID || g == GR_SONG || g == GR_SCALE_PICKER || g == GR_BLE);
 }
 /* the page (or Stage): its own screen, the redesign's, else its cards, panel and footer */
 static void draw_page(void)
@@ -1104,7 +1110,11 @@ static void draw_page(void)
             browser_draw();
         else if (cur_page()->graph == GR_SCALE_PICKER)
             scales_draw();
-        else if (cur_page()->graph == GR_SONG)
+#if MELODEE_BLE
+        else if (cur_page()->graph == GR_BLE)
+            draw_ble_page();
+#endif
+        else if ((MELODEE_SEQ && cur_page()->graph == GR_SONG))
             song_draw();
         else {
             draw_head();

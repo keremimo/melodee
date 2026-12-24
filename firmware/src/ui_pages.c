@@ -51,7 +51,7 @@ static uint32_t pv_nbox;
 static uint32_t pv_kind(void)
 {
     const page_t *pg = cur_page();
-    if (!ui.home && grid_on() && pg->graph == GR_ROLL && !ui.layer)
+    if (!ui.home && grid_on() && (MELODEE_SEQ && pg->graph == GR_ROLL) && !ui.layer)
         return PV_GRID;
     if (ui.home || act_cols() || grid_on())
         return PV_NONE;
@@ -63,7 +63,7 @@ static uint32_t pv_kind(void)
         return PV_RINGS;
     if (pg->graph == GR_TRK)
         return PV_MIXER;
-    if (pg->graph == GR_ROLL && !drum_track(TSEL))
+    if ((MELODEE_SEQ && pg->graph == GR_ROLL) && !drum_track(TSEL))
         return PV_NOTES;
     if (pg->graph == GR_MOD)
         return PV_MOD;

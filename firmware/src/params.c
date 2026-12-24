@@ -21,7 +21,11 @@ static const char *const N_GLMODE[] = {"RATE", "TIME"};
 static const char *const N_PRIO[] = {"LAST", "LOW", "HIGH"};
 static const char *const N_ALLOC[] = {"ROT", "REUSE"};
 static const char *const N_ORDER[] = {"NOTE", "PLAY"};
-static const char *const N_CLOCK[] = {"INT", "USB", "TRS"};
+static const char *const N_CLOCK[] = {"INT", "USB", "TRS"
+#if MELODEE_BLE
+    , "BLE"
+#endif
+};
 static const char *const N_MIDI_INPUT[] = {"USB", "TRS"};
 static const char *const N_SUSPOL[] = {"+", "-"};
 static const char *const N_VELCRV[] = {"SOFT", "LIN", "HARD"};   /* (knob order; atmos_vel: 1 SOFT, 0 LINEAR, 2 HARD) */
@@ -472,7 +476,7 @@ enum { SC_TRACK, SC_GLOBAL, SC_ENGINE, SC_STEP, SC_TRK,   /* SC_TRK: the TRACKS 
                                                                   * CZ1: a native CZ-1 tone (cz_edit.h) */
 enum { GR_NONE, GR_ADSR, GR_LFO, GR_STEPS, GR_ARP, GR_SCALE, GR_ROLL, GR_BROWSE, GR_SLOTS, GR_USER, GR_TRK,
        GR_MOD, GR_PATS, GR_SONG, GR_MOTION, GR_CHORD, GR_SLICES,
-       GR_FMEG, GR_FMPEG, GR_FMSTORE, GR_CZTOOLS, GR_SCALE_PICKER, GR_DRUMHIT, GR_PATGRID }; /* NOTES shares GR_ROLL for steps and recorded events */
+       GR_FMEG, GR_FMPEG, GR_FMSTORE, GR_CZTOOLS, GR_SCALE_PICKER, GR_DRUMHIT, GR_PATGRID, GR_BLE }; /* NOTES shares GR_ROLL for steps and recorded events */
 
 typedef struct {
     const char *title;
@@ -576,6 +580,9 @@ static const page_t PAGES[] = {
     {"GLOBAL", FAM_GLO, SC_GLOBAL, GR_NONE, {G_A4, G_SUSPOL, G_VELCRV, G_INFO}},   /* A4, sustain pedal polarity, velocity curve, CPU load (read only) */
     {"PITCH", FAM_GLO, SC_GLOBAL, GR_NONE, {G_OCT_A, G_OCT_B, G_SEM_A, G_SEM_B}},  /* octave / semitone shift of the main and the secondary layer */
     {"MIDI", FAM_GLO, SC_GLOBAL, GR_NONE, {G_CH_A, G_CH_B, G_BEND_A, G_BEND_B}},  /* MIDI channel and pitch-bend range (+/- st) of the main and the secondary layer (USB and TRS always on) */
+#if MELODEE_BLE
+    {"BLUETOOTH", FAM_GLO, SC_GLOBAL, GR_BLE, {0xFF, 0xFF, 0xFF, 0xFF}},   /* drawn by ui_ble.c; OCT+ edits */
+#endif
     {"PRESETS", FAM_SAVE, SC_GLOBAL, GR_BROWSE, {0xFF, 0xFF, 0xFF, 0xFF}},   /* browser: KNOB 1 LIST, 2 / PRESETS the sounds */
     {"USER", FAM_SAVE, SC_GLOBAL, GR_USER, {0xFF, 0xFF, 0xFF, 0xFF}},       /* user presets: SLOT LOAD ERASE SAVE */
     {"ARP", FAM_ARP, SC_TRACK, GR_ARP, {P_AMODE, P_ARATE, P_AOCT, P_AGATE}},

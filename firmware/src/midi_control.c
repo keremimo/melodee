@@ -18,6 +18,12 @@ static midi_channel_t midi_ch[16];
 static uint8_t midi_sel_on[16][64];
 static uint16_t midi_owners[NTRK];           /* avoids rescanning all 2048 entries for CC123 */
 #define MIDI_PEDAL_NOTE 0x80u
+#if MELODEE_BLE
+/* which held notes and sustain pedals came over BLE: released when that link drops */
+static uint32_t midi_owner_ble[16][4];
+static uint16_t midi_pedal_ble;
+static uint8_t midi_from_ble;                 /* set while a BLE event is dispatched */
+#endif
 _Static_assert(NTRK < 8u, "a note's owner fits three bits");
 static uint32_t mn_get(uint32_t ch, uint32_t note)
 {
@@ -172,6 +178,10 @@ static void midi_note_event(uint32_t ch, uint32_t note, uint32_t vel)
             midi_hint = (uint8_t)(trk_index(t) + 1u);
         c->targets |= (uint8_t)(1u << trk_index(t));
         mn_set(ch, note, trk_index(t) + 1u);
+#if MELODEE_BLE
+        if (midi_from_ble) midi_owner_ble[ch][note >> 5] |= 1u << (note & 31u);
+        else midi_owner_ble[ch][note >> 5] &= ~(1u << (note & 31u));
+#endif
         midi_owners[trk_index(t)]++;
         c->owned[trk_index(t)]++;
     } else if (id) {
@@ -311,6 +321,10 @@ static void midi_control(uint32_t ch, uint32_t cc, uint32_t value)
     case 64:
         if (atmos_sus_inv)                         /* GLO pedal polarity "-": pressed = low */
             value = 127u - value;
+#if MELODEE_BLE
+        if (value >= 64u && midi_from_ble) midi_pedal_ble |= (uint16_t)(1u << ch);
+        else midi_pedal_ble &= (uint16_t)~(1u << ch);
+#endif
         if (value >= 64u)
             c->pedal = 1;
         else

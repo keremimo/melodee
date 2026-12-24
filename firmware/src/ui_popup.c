@@ -75,7 +75,11 @@ static void ps_fav(void) { preset_mark(!preset_favorite()); }
 static void ps_undo(void) { undo_step(0); }
 static const sheet_row_t SHEET_SOUND[] = {
     {"Init sound", 0, 0, 0, CF_INIT_SOUND}, {"Save as user\x85", 0, 0, ps_save, 0}, {"Favourite", ps_fav_v, 0, ps_fav, 0},
-    {"Undo last load", 0, 0, ps_undo, 0}, {"Sound designer", 0, 0, designer_open, 0}};
+    {"Undo last load", 0, 0, ps_undo, 0}
+#if MELODEE_DESIGNER
+    , {"Sound designer", 0, 0, designer_open, 0}
+#endif
+    };
 /* the song's (SONG) */
 static int ps_song_free(void)
 {
@@ -212,7 +216,7 @@ static int step_enter(void)
 {
     char t[24], sub[12];
     uint32_t chosen, start;
-    if (ui.home || ui.layer || ui.menu || cur_page()->graph != GR_ROLL)
+    if (ui.home || ui.layer || ui.menu || (!MELODEE_SEQ || cur_page()->graph != GR_ROLL))
         return 0;
     str_cpy(sub, "step ", sizeof sub);
     fmt_int(sub + 5, (int32_t)ui.cursor + 1);
@@ -250,11 +254,11 @@ static uint32_t page_sheet(void)
         return 0;
     if (ui.home)
         return 1;
-    if (cur_page()->graph == GR_SONG)
+    if ((MELODEE_SEQ && cur_page()->graph == GR_SONG))
         return 2;
-    if (cur_page()->graph == GR_PATGRID)
+    if ((MELODEE_SEQ && cur_page()->graph == GR_PATGRID))
         return 4;
-    if (cur_page()->graph == GR_ROLL || cur_page()->graph == GR_STEPS)
+    if ((MELODEE_SEQ && cur_page()->graph == GR_ROLL) || cur_page()->graph == GR_STEPS)
         return 3;
     fam = cur_page()->fam;
     return fam == FAM_EDIT || fam == FAM_ENV || fam == FAM_LFO || fam == FAM_FX ? 1u : 0u;

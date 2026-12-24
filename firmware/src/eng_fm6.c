@@ -38,6 +38,7 @@ typedef struct {
     char name[11];
 } fm6_rom_t;
 #include "eng_fm6_rom.h"         /* FM6_ROM[FM6_NROM]: (kept as the fallback past the bank) */
+#include "dx7_lz.h"
 #include "dx7_rom.h"             /* ATMOS bank A: DX7_ROM[128] = ROM1A, ROM1B, ROM2A, ROM2B (tools/gen_dx7_rom.py) */
 
 #define ENGI_FM6 12u             /* engines.c ENGINES[] (append-only) */
@@ -177,7 +178,9 @@ static void fm6_factory(uint32_t k, uint8_t *pk)
 {
     uint8_t v[FP_SIZE + 1u];
     if (k < DX7_ROM_N) {                                 /* ATMOS: the cartridges' own 128-byte voices */
-        memcpy(pk, DX7_ROM[k], FM6_PACKED);
+        uint8_t block[1024];                             /* 8 voices, packed (tools/gen_packed.py) */
+        lz_unpack(block, DX7_LZ + DX7_LZ_OFF[k >> 3], sizeof block);
+        memcpy(pk, block + (k & 7u) * 128u, FM6_PACKED);
         return;
     }
     if (k < FM6_NFACTORY) {

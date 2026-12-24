@@ -38,10 +38,11 @@ static uint32_t drum_lane(uint32_t note);
 static uint32_t drum_gm(const int16_t *p,uint32_t note,int32_t *st);
 static int32_t drum_event_pitch;
 static uint32_t drum_event_length;
-static int drum_is909(const track_t *t) { return t->p[P_E0] == DK_909; }
+static int drum_is909(const track_t *t) { return MELODEE_DRUM && t->p[P_E0] == DK_909; }
 static uint32_t drum_bytes(const track_t *t) { return drum_is909(t) ? sizeof(drum909_part_t) : sizeof(drum_lane_t)*DV_NLANE; }
 static drum909_part_t *drum909_of(const track_t *t)
 {
+    if (!MELODEE_DRUM) return 0;                 /* (the engine is off: its code is not linked) */
     drum909_part_t *k = drum909_part((uint32_t)(t-trk));
     if (k && !k->ready) { drum909_init(&k->d); k->ready=1; }
     return k;
