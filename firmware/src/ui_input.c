@@ -1809,6 +1809,7 @@ static void ui_confirm_accept(void)
     ui.confirm = 0;
     ui.force = 1;
 #if MELODEE_BLE
+    if (kind == CF_COMBI_SAVE) { combi_store(combi_row); return; }
     if (kind == CF_BLE_FORGET) { mel_ble_forget(); return; }   /* (ble_save_poll writes it) */
 #endif
     if(kind==CF_OLD_SETTINGS){settings_old_accept();settings_save();
@@ -1901,7 +1902,8 @@ static void ui_input(void)
         ui.cursor = 0;
         ui.force = 1;
     }
-    uint32_t seq = btn_hold(&ui.seq_t0, B_SEQ, now, !ui.menu && !ui.confirm);
+    uint32_t seq_since = ui.seq_t0;
+    uint32_t seq = btn_hold(&ui.seq_t0, B_SEQ, now, 0);   /* long press is told apart on release (SEQ is a modifier too) */
     uint32_t arp = btn_hold(&ui.arp_t0, B_ARP, now, !ui.menu && !ui.confirm);   /* ATMOS: tap = arpeggiator on / off, held = its page */
     uint32_t scl = btn_hold(&ui.scl_t0, B_SCL, now, !ui.menu && !ui.confirm);   /* ATMOS: tap = bank, held = the sound list */
     uint32_t play = btn_hold(&ui.play_t0, B_PLAY, now, !ui.menu && !ui.confirm);   /* ATMOS: tap = view, held = metronome */
@@ -2116,6 +2118,12 @@ static void ui_input(void)
     }
     if (lytap)                                          /* a layer's button acts on release (held: the layer) */
         layer_tap(lytap);
+#if MELODEE_BLE
+    if (seq == BT_TAP && !ui.menu && !ui.confirm && now - (seq_since & ~3u) > 700u * 1000u * FM1_TICKS_PER_US) {
+        combi_page_open();                              /* held, nothing else touched: the Combis */
+        seq = BT_NONE;
+    }
+#endif
     if (seq == BT_TAP) {                                /* ATMOS: SEQ tap: SINGLE -> DUAL -> SPLIT -> SINGLE */
         uint32_t ea = TSEL->eng_req, eb = trk[atmos_b_track(song.sel % NTRK, NTRK)].eng_req;
         atmos_mode_next();

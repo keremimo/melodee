@@ -117,6 +117,7 @@
 #include "ui_draw.c"
 #if MELODEE_BLE
 #include "ui_ble.c"
+#include "combi.c"             /* SEQ held: COMBI */
 #endif
 #include "ui_menu.c"
 #include "ui_input.c"

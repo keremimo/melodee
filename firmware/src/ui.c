@@ -178,6 +178,10 @@ static void designer_open(void);
 #if MELODEE_BLE
 static void draw_ble_page(void);       /* ui_ble.c */
 static void ble_page_open(void);
+static void draw_combi_page(void);     /* combi.c */
+static void combi_page_open(void);
+static void combi_page_input(uint32_t oct);
+static void combi_store(uint32_t s);
 #endif
 static void designer_draw(void);
 static int designer_screen(void);
@@ -194,7 +198,7 @@ static void (*designer_quit)(int discard);   /* designer_close while it is open 
 
 enum { CF_NONE, CF_CLEAR_SEQ, CF_CLEAR_TRK, CF_OVR_PROJ, CF_OVR_USER,
        CF_DEL_ROW, CF_CLEAR_SONG, CF_INIT_SOUND, CF_CLEAR_MOTION, CF_ERASE_USER, CF_TAKE_JAM, CF_NEW_SONG, CF_ERASE_PROJ,
-       CF_DEL_PAT, CF_PASTE_PAT, CF_DISCARD_DESIGN, CF_IMPORT, CF_BULK_ERASE, CF_OLD_SETTINGS, CF_OLD_TEMPLATE, CF_BLE_FORGET };
+       CF_DEL_PAT, CF_PASTE_PAT, CF_DISCARD_DESIGN, CF_IMPORT, CF_BULK_ERASE, CF_OLD_SETTINGS, CF_OLD_TEMPLATE, CF_BLE_FORGET, CF_COMBI_SAVE };
                                      /* ui.confirm: REC held on SEQ / ARP, on TRACKS; SAVE over a used slot; a pattern
                                       * over the user's steps; USER ERASE; PATTERNS: Delete pattern, Copy to over a
                                       * pattern in use */

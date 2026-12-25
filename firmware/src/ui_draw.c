@@ -1018,6 +1018,10 @@ static void confirm_text(char *a, char *b)
         str_cpy(b, "Old settings/template replaced", 32);
         break;
 #if MELODEE_BLE
+    case CF_COMBI_SAVE:
+        str_cpy(a, "OVERWRITE COMBI?", 24);
+        str_cpy(b, "The saved one is replaced", 32);
+        break;
     case CF_BLE_FORGET:
         str_cpy(a, "FORGET BLE PAIRINGS?", 24);
         str_cpy(b, "Saved devices are removed", 32);
