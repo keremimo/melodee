@@ -56,11 +56,11 @@ static __attribute__((noinline)) float cz_native_env_scaled(cz_native_env_t *e,c
 static void cz_native_note_on(track_t *t,voice_t *v)
 {
     cz_voice_t *c=cz_voice(t,v);
-    float dc[2]={c->native_dc[0],c->native_dc[1]};
+    float dc[2]={c->native_dc[0],c->native_dc[1]},kf=c->native_kf;
     cz_native_freq_t freq=c->native_freq;
     phase_note_on(t,v); /* common phase/noise reset; zero has the same float representation */
     c->native_freq=freq; /* exact input keys also validate a retrigger */
-    if(voice_was){c->native_dc[0]=dc[0];c->native_dc[1]=dc[1];}
+    if(voice_was){c->native_dc[0]=dc[0];c->native_dc[1]=dc[1];c->native_kf=kf;}
     for(uint32_t l=0;l<2u;l++)for(uint32_t e=0;e<3u;e++)c->native_eg[l][e].gate=1;
 }
 static float cz_native_env_tick(cz_native_env_t *e,const cz_native_def_t *d,uint32_t gate)
@@ -181,6 +181,13 @@ static __attribute__((noinline)) uint32_t cz_native_inc(float note,int32_t fine)
     float hz=(float)tuning_a4*fm_exp2f((note-69.0f)*(1.0f/12.0f));
     return (uint32_t)fm_clampf(hz*(4294967296.0f/FS)*(1.0f+(float)fine*(1.0f/4096.0f)),0.0f,2147483520.0f);
 }
+/* DCW key follow: the tone's own table byte (Casio's MWMV: 0, 31 .. 146, 255 for 0..9) as the share of the depth gone at
+ * the top of the CZ-1's keys, in a straight line from none at the bottom (C2..C7, MIDI 36..96). 9 ends at a sine. The
+ * line is an estimate: Casio publishes the table, not the law. note glides to a new one (cz_native_render) */
+static float cz_native_follow(uint32_t table,float note)
+{
+    return 1.0f-(float)table*(1.0f/256.0f)*fm_clampf((note-36.0f)*(1.0f/60.0f),0.0f,1.0f);
+}
 static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int32_t *out,uint32_t n,const vmod_t *m)
 {
     if(!n)return;
@@ -193,6 +200,8 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
 #endif
     uint32_t ls=b[0]&3u,first=ls==1u?1u:0u,last=ls>=2u?1u:first;
     float vib=cz_native_vibrato(c,b),oct=(b[0]>>2)==1u?12.0f:(b[0]>>2)==2u?-12.0f:0.0f;
+    /* A legato note moves the depth over about 5 ms: at once, the waveform would jump under the held envelope (#139). */
+    c->native_kf=c->native_kf>0.0f?c->native_kf+((float)v->note-c->native_kf)*0.135f:(float)v->note;
     for(uint32_t l=0;l<2u;l++){
         uint32_t src=ls==2u?0u:l,off=src*57u;
         uint32_t av=15u-(b[20u+off]>>4),al=b[16u+off]>>4;
@@ -218,8 +227,7 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
         uint32_t pv=15u-(b[54u+off]>>4),wv=15u-(b[37u+off]>>4);
         pitch*=1.0f-(float)((127u-v->vel)*pv)*(1.0f/(127.0f*15.0f));
         depth*=1.0f-(float)((127u-v->vel)*wv)*(1.0f/(127.0f*15.0f));
-        uint32_t kf=b[18u+off],kfnote=v->note>36u?v->note-36u:0u;
-        depth*=(!kf || !kfnote)?1.0f:96.0f/(float)(96u+kf*kfnote);
+        depth*=cz_native_follow(b[19u+off],c->native_kf);
         float det=l?((float)b[3]+(float)(b[2]>>2)*(1.0f/64.0f))*(b[1]?-1.0f:1.0f):0.0f;
         float nt=fm_clampf((float)m->pitch16*(1.0f/16.0f)+oct+vib+pitch+det,0.0f,2047.0f/16.0f);
         cz_native_freq_t *f=&c->native_freq;
@@ -237,7 +245,8 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
     v->s[4]=(int32_t)(c->native_eg[first][2].level*256.0f);
     uint32_t modulation=(b[15]>>3)&7u;
 #if MELODEE_CZ_FAST
-    /* Each line has independent phase, DC and amplitude state. Render it
+    /* RING replaces line 2 by line 1 times line 2; line 1 stays in the mix, as the chip sums its voices (#139).
+     * Each line has independent phase, DC and amplitude state. Render it
      * contiguously so the sample loop retains those values in registers. */
     float lines[2][CTL];
     for(uint32_t l=first;l<=last;l++){
@@ -258,7 +267,7 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
         ph[l]=phase;tg[l]=toggle;c->native_dc[l]=dc;
     }
     for(uint32_t i=0;i<n;i++){
-        float sample=first==last?lines[first][i]:modulation==4u?lines[0][i]*lines[1][i]*2.0f:(lines[0][i]+lines[1][i])*0.5f;
+        float sample=first==last?lines[first][i]:(lines[0][i]+(modulation==4u?lines[0][i]*lines[1][i]*2.0f:lines[1][i]))*0.5f;
         float gain=((float)m->amp0+(float)(m->amp1-m->amp0)*(float)i*(1.0f/CTL))*(1.0f/32768.0f);
         out[i]+=dith_cutf(sample*gain*(2.0f*VOICE_FS),i+(uint32_t)m->amp1);   /* (the other engines' level: a chord stays under the limiter, #108) */
     }
@@ -282,7 +291,7 @@ static __attribute__((noinline)) void cz_native_render(track_t *t,voice_t *v,int
             raw=(raw-c->native_dc[l])*0.5f;
             line[l]=raw*(amp[l][0]+step[l]*(float)i);
         }
-        float sample=first==last?line[first]:modulation==4u?line[0]*line[1]*2.0f:(line[0]+line[1])*0.5f;
+        float sample=first==last?line[first]:(line[0]+(modulation==4u?line[0]*line[1]*2.0f:line[1]))*0.5f;
         float gain=((float)m->amp0+(float)(m->amp1-m->amp0)*(float)i*(1.0f/CTL))*(1.0f/32768.0f);
         out[i]+=dith_cutf(sample*gain*(2.0f*VOICE_FS),i+(uint32_t)m->amp1);
     }
