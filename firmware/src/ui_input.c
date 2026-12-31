@@ -867,9 +867,8 @@ static void jam_take(void)
     ui.force = 1;
 }
 
-/* Autosave: stopped and untouched for AUTOSAVE_MS (no key, button, knob or MIDI), the project back to its slot when it
+/* Autosave: stopped and untouched for the selected autosave interval (no key, button, knob or MIDI), the project back to its slot when it
  * differs from what is there (project.c project_autosave); once per rest */
-#define AUTOSAVE_MS 5000u
 static void project_autosave(void);
 static void autosave_poll(uint32_t active)
 {
@@ -887,7 +886,7 @@ static void autosave_poll(uint32_t active)
         done = 0;
         return;
     }
-    if (!done && fm1_ms - t0 >= AUTOSAVE_MS) {
+    if (!done && fm1_ms - t0 >= (uint32_t)settings_autosave_seconds * 1000u) {
         done = 1;
         project_autosave();
     }
@@ -1259,11 +1258,27 @@ static void pads_hit_delete(void)
     if(!st->n && !st->hit && !remain)step_clear(st);
     step_history.recording_gen=recording_generation;ui.note_pick=0;ui.note_generation=recording_generation;fm1_irq_on();ui.force=1;ui_message("HIT CLEARED");
 }
+/* A tap's hit as the step's own, as the grid of NOTES writes it, where the step can hold it: the lane's own pad a lane
+ * hit (its accent too), another pad of the lane one of the step's notes at the step's velocity. A step of recorded notes,
+ * a full one, another pad's accent: 0, an event of its own (pads_hit_edit) */
+static int pads_hit_step(uint32_t note, uint32_t lane, uint32_t accent)
+{
+    step_t *st = &TSEL->step[ui.cursor];
+    int own = note == lane_note(TSEL, lane);
+    if ((st->flags & SF_RECORDED) || (!own && (accent || (st->time == ST_NOTE && st->n >= 4u))))
+        return 0;
+    if (own && accent) { grid_acc(TSEL, ui.cursor, lane, 1); return 1; }
+    if (own) { grid_hit(TSEL, ui.cursor, lane, 1); return 1; }
+    if (st->time != ST_NOTE) { step_clear(st); st->time = ST_NOTE; }
+    st->note[st->n++] = (uint8_t)note;
+    return 1;
+}
 static void pads_hit_key(uint32_t accent)
 {
     if(chain_busy() || live_rec_sel()){ui_message("STOP TO EDIT");return;}
     uint32_t sound=ui.pad%pads_count(TSEL),lane=pads_lane(TSEL, pads_note(TSEL,sound));
     if((pads_hit_selected()<RECORD_MAX || step_pad_note(TSEL,&TSEL->step[ui.cursor],sound)>=0) && !accent){pads_hit_delete();return;}
+    if(pads_hit_step(pads_note(TSEL,sound),lane,accent)){ui.note_pick=0;ui.force=1;notes_preview();return;}
     pads_hit_edit(2,0);
     if(accent){uint32_t i=pads_hit_selected();if(i<RECORD_MAX){fm1_irq_off();recording[i].vel=127;note_assign(&step_history.replacement,&recording[i]);TSEL->step[ui.cursor].acc|=(uint8_t)(1u<<lane);fm1_irq_on();}}
     notes_preview();
@@ -1490,7 +1505,7 @@ static void edit_param(uint32_t slot, int32_t steps)
     }
     if (pg->scope == SC_GLOBAL && pg->id[slot] == G_BOOT) {   /* BOOT: the device's (settings), saved */
         settings_boot = (uint8_t)v;
-        settings_save();
+        settings_save_now();
         return;
     }
     if (pg->scope == SC_GLOBAL && (pg->id[slot] == G_A4 || pg->id[slot] == G_BUDGET ||
@@ -1830,6 +1845,13 @@ static void seq_entry_notes(const uint8_t *n, uint32_t cnt)
     uint32_t i, j;
     if (!cnt)
         return;
+    /* Copied/moved notes are precise events. Retune the selected event rather
+     * than replacing its overview and losing overlapping notes or timing. */
+    uint32_t selected = notes_selected(t);
+    if (!pads_on(t) && selected < RECORD_MAX) {
+        notes_event_edit(1u, (int32_t)n[0] - recorded_note(&recording[selected]));
+        return;
+    }
     if (!ui.entry_open) {
         step_history.cursor_before = ui.cursor;
         ui.entry_open = 1;
@@ -2422,19 +2444,19 @@ static void ui_input(void)
         for (k = 0; k < NE; k++) (void)panel_enc(k);
         panel_moved = 0;
         boot_work_input(pressed);
-        return;
+        goto autosave_defer;
     }
     if(ui.import_refresh){pop.on=0;brw.on=0;ui.import_refresh=0;ui.force=1;}
     if (song_picker.active && song_picker.epoch != pattern_epoch) song_preset_cancel();
     if (song_picker.active && transport_busy()) song_preset_finish(0);
     if (song_punch_on() && (song_punch_epoch != pattern_epoch || song_punch.row >= chain_config.count))
         pop_close();
-    if (scr_input(pressed, notes)) return;
+    if (scr_input(pressed, notes)) goto autosave_defer;
 #if BOARD_SMK37
     smk_pads_input();                                   /* the pads the UI has (drums, steps, patterns, the bank
                                                          * picker's), every pass: none waits out a menu or a dialog */
 #endif
-    if (designer_on() && !name_on() && !ui.confirm && designer_input(pressed, notes)) return;
+    if (designer_on() && !name_on() && !ui.confirm && designer_input(pressed, notes)) goto autosave_defer;
     preset_pick_poll();                              /* restore key selection before handling new edges */
 #if REC_TAKES
     kit_rec_poll();                                  /* Record kit: a take's progress, its keeping (rec_ui.c) */
@@ -2615,11 +2637,11 @@ static void ui_input(void)
 #endif
         if (ui.menu == 4) {                             /* every button is what it is here; HOME held leaves (above) */
             mlearn_page_input(pressed);
-            return;
+            goto autosave_defer;
         }
         if (!ui.home_t0)
             menu_input(oct);
-        return;
+        goto autosave_defer;
     }
     if (name_on() && !ui.confirm) {                     /* NAME: the keys type, KNOB 1 / 2, OCT+ / OCT- (ui_name.c); */
         if (ui.save_t0)                                 /* SAVE does nothing */
@@ -2629,14 +2651,14 @@ static void ui_input(void)
                                                          * editor) so the name can be saved; it never starts one */
         ui.pg_down = 0;
         name_input(notes, oct);
-        return;
+        goto autosave_defer;
     }
     if (new_on() && !ui.confirm) {                      /* NEW SONG: its knobs, OCT+ / OCT-, HOME cancels (ui_new.c) */
         if (ui.save_t0)
             ui.save_t0 |= 2u;
         ui.pg_down = 0;
         new_input(oct, home == BT_TAP);
-        return;
+        goto autosave_defer;
     }
     if (save == BT_HOLD && !ui.confirm) {
         qsave_chord();
@@ -2676,7 +2698,7 @@ static void ui_input(void)
         song.grid = (uint8_t)keys_mode();               /* (closed: the keys play at once) */
         ui.pg_down = 0;
         enc_drop();
-        return;
+        goto autosave_defer;
     }
     if (smap.on) {                                      /* KNOB 1 / SELECT pages, KNOB 2 categories; OCT+ opens */
         int32_t k1 = panel_enc(EN_K1), k2 = panel_enc(EN_K2);   /* closes it too (page_tap) */
@@ -2697,7 +2719,7 @@ static void ui_input(void)
         for (k = 0; k < NE; k++)
             if (!smap.on || (k != EN_K1 && k != EN_K2 && k != EN_SELECT))
                 panel_enc(k);
-        return;
+        goto autosave_defer;
     }
     if (song_punch_on()) {
         if (home == BT_TAP) { pop_close(); go_home(); }
@@ -2705,7 +2727,7 @@ static void ui_input(void)
         ui.pg_down = 0;
         enc_drop();
         song.grid = (uint8_t)keys_mode();
-        return;
+        goto autosave_defer;
     }
     if (pop.on == POP_SHEET || pop.on == POP_LIST) {   /* an action sheet, a value's list: KNOB 1 / 2, OCT+ / OCT-
                                                          * (ui_popup.c) */
@@ -2718,7 +2740,7 @@ static void ui_input(void)
         ui.pg_down = 0;
         enc_drop();
         step_history_end();                             /* (a note's sheet: its CHANCE, LENGTH, ... edits undo too) */
-        return;
+        goto autosave_defer;
     }
     if (lytap)                                          /* a layer's button acts on release (held: the layer) */
         layer_tap(lytap);
@@ -2889,7 +2911,8 @@ static void ui_input(void)
         if (live_rec_sel() || song.playing) {           /* armed: the keys and MIDI record live; playing: they only */
             ui.entry_open = 0;                          /* play. Neither enters the cursor step */
             seq_midi_events(0);
-        } else if (!chain_busy() && notes_selected(TSEL) >= RECORD_MAX && !(TSEL->step[ui.cursor].flags & SF_RECORDED)) {
+        } else if (!chain_busy() && ((!pads_on(TSEL) && notes_selected(TSEL) < RECORD_MAX) ||
+                   (notes_selected(TSEL) >= RECORD_MAX && !(TSEL->step[ui.cursor].flags & SF_RECORDED)))) {
             seq_entry(notes);
         } else {
             seq_midi_events(0);
@@ -2988,12 +3011,18 @@ static void ui_input(void)
 
     if(momentary.active && !(fm1_in.buttons&(1u<<panel.btn[B_LFO])))momentary_restore();
     seq_erase_update(0);
-    autosave_poll(pressed || bank_notes || fm1_in.buttons || fm1_in.notes || ui.hot_t);
+    autosave_poll(pressed || bank_notes || fm1_in.buttons || fm1_in.notes || panel_moved || ui.hot_t);
     if (recording_full) { recording_full = 0; ui_message("RECORDING FULL"); }
     if (recording_undo_lost) { recording_undo_lost = 0; ui_message("NO RECORD UNDO MEMORY"); }
     step_history_end();                                 /* (seq_undo.c: this frame's STEP edit) */
     ui_notices();
     song.grid = (uint8_t)keys_mode();                 /* encoder track/page changes also change key ownership */
+    return;
+
+autosave_defer:
+    /* Modal and swallowed input frames start a fresh rest, including the closing frame.
+     * Use the active path: it only resets the timer and never writes a project. */
+    autosave_poll(1);
 }
 
 /* ---------------------------------------------------- panel setup --- */

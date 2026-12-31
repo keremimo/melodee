@@ -58,6 +58,10 @@ static void test_click_volume(void)
                 assert(!memcmp(actual,reference,sizeof actual));
             }
         }
+        /* the low steps are for headphones (#119): 5 % at least 12 dB under a straight line */
+        settings_click_level=5;song.master_q12=4096;memset(reference,0,sizeof reference);click_req=beat;click_render(reference,CTL);
+        uint32_t low=0;for(uint32_t i=0;i<2*CTL;i++){uint32_t a=(uint32_t)abs(reference[i])>>MIX_FRAC;if(a>low)low=a;}
+        assert(low && low*4u<previous_peak/20u);
         /* 100 % reaches (near) DAC full scale on the downbeat, half of it on a beat */
         assert(beat==2?previous_peak>30000u:previous_peak>15000u && previous_peak<16500u);
     }
