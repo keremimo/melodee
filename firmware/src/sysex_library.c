@@ -95,11 +95,17 @@ static int library_send(uint32_t e, uint32_t k)
     (void)e; (void)k; return 1;
 #endif
 }
+#ifndef ST_IDLE
+#define ST_IDLE() ((void)0)                    /* (as storage.c's; a host build without it) */
+#endif
 static void bulk_erase(void)
 {
     if(transport_busy()){ui_message("STOP TO ERASE");return;}
     for(uint32_t k=0;k<UP_SLOTS;k++)if(bulk_has(k) && up_old(k)){ui_message("ERASE OLD SLOT FIRST");return;}
-    for(uint32_t k=0;k<UP_SLOTS;k++)if(bulk_has(k) && up_used(k)){up_ui_named(1,k,0);if(up_used(k))return;}
+    for(uint32_t k=0;k<UP_SLOTS;k++)if(bulk_has(k) && up_used(k)){
+        ST_IDLE();                                 /* (each writes flash: some twenty in one turn outlast the watchdog, #127) */
+        up_ui_named(1,k,0);if(up_used(k))return;
+    }
     bulk_clear();ui_message("PRESETS ERASED");
 }
 static void bulk_erase_ask(void) { if(transport_busy())ui_message("STOP TO ERASE");else confirm_open(CF_BULK_ERASE,0); }

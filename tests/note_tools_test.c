@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
 #define UI_TEST_NO_MAIN 1
+static unsigned wd_feeds;
+#define ST_IDLE() (wd_feeds++)                       /* (the firmware feeds its watchdog there: storage_hw.c) */
 #include "ui_test.c"
 
 static void setup(void)
@@ -158,7 +160,8 @@ int main(void)
     native_put(ENGI_FM6,1,FM6_INIT);native_put(ENGI_FM6,2,FM6_INIT);native_put(ENGI_FM6,3,FM6_INIT);ui.uslot=1;
     btn_down(B_OCTUP);frame();turn(EN_K1,1);btn_up(B_OCTUP);frame();
     bad+=check("preset range selection reaches only the dragged slots",bulk.on&&bulk_has(1)&&bulk_has(2)&&!bulk_has(3));
-    press(B_OCTUP);sheet_do("Erase selected");bad+=check("bulk erase presents one confirmation before writing",ui.confirm==CF_BULK_ERASE&&native_used(ENGI_FM6,1));press(B_OCTUP);
+    press(B_OCTUP);sheet_do("Erase selected");bad+=check("bulk erase presents one confirmation before writing",ui.confirm==CF_BULK_ERASE&&native_used(ENGI_FM6,1));wd_feeds=0;press(B_OCTUP);
+    bad+=check("bulk erase feeds the watchdog before every preset it erases (#127)",wd_feeds>=2u);
     bad+=check("bulk erase deletes selected presets and preserves the next slot",!native_used(ENGI_FM6,1)&&!native_used(ENGI_FM6,2)&&native_used(ENGI_FM6,3)&&!bulk.on);
     printf("Note/library gestures: %s\n",bad?"FAILED":"passed");return !!bad;
 }
