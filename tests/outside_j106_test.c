@@ -315,6 +315,13 @@ static int run(void)
         differ += en != prev;
         prev = en;
     }
+    for (uint32_t p = 0; p < J106_NPRESETS; p++)      /* #151: no source but the filter's own whistle, a short envelope */
+        if (!strcmp(oj_rows[p].row.name, "RESO FUNK")) {
+            phrase(e, p, snd_a, OJ_N);
+            bad += check("RESO FUNK sounds: a resonance that oscillates is whistling when the key goes down",
+                         peak(snd_a, OJ_N) > 1000 && peak(snd_a, OJ_N) < 2000000);
+            printf("  RESO FUNK peak %d\n", (int)peak(snd_a, OJ_N));
+        }
     bad += check("it plays: every eighth preset's phrase sounds (chord, melody), within range, the same twice", heard && same &&
                  differ >= 15u);
     /* ---- host 5: its chorus's two sides through the mixer */
