@@ -5153,13 +5153,13 @@ static int test_capture(void)
         project_save(1);
         hold(B_HOME); ui.menu_sel = MI_AUTOSAVE_TIME;
         bad += check("autosave defaults to fifteen seconds", settings_autosave_seconds == 15u);
-        turn(EN_K1, -20);
+        for (i = 0; i < 20u; i++) turn(EN_K1, -1);       /* (a list: one value a turn) */
         bad += check("autosave time clamps to five seconds", settings_autosave_seconds == 5u);
-        turn(EN_K1, 20);
+        for (i = 0; i < 20u; i++) turn(EN_K1, 1);
         bad += check("autosave time clamps to sixty seconds", settings_autosave_seconds == 60u);
         press(B_OCTUP);
         bad += check("autosave time wraps with OCT+", settings_autosave_seconds == 5u);
-        turn(EN_K1, 2);
+        turn(EN_K1, 1); turn(EN_K1, 1);
         ui.menu_sel = MI_AUTOSAVE;
         turn(EN_K1, -1); turn(EN_K1, -1);
         bad += check("HOME menu AUTOSAVE: KNOB 1 left disables and clamps OFF", ui.menu == 1 && !settings_autosave);
@@ -5190,7 +5190,7 @@ static int test_capture(void)
         for (i = 0; i < 200u; i++) frame();
         bad += check("  .. and any touch starts the rest again", stored_param(1, 0, P_LEVEL) == 77);
         hold(B_HOME); ui.menu_sel = MI_AUTOSAVE_TIME;
-        turn(EN_K1, -2); hold(B_HOME);
+        turn(EN_K1, -1); turn(EN_K1, -1); hold(B_HOME);
         for (i = 0; i < 200u; i++) frame();
         bad += check("custom five-second interval waits before saving", stored_param(1, 0, P_LEVEL) == 77);
         turn(EN_K1, 1);
