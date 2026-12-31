@@ -91,6 +91,7 @@ static __attribute__((noinline)) void cz_render_reference(track_t *t,voice_t *v,
     float amp[2][2],step[2];
     uint32_t ls=b[0]&3u,first=ls==1u?1u:0u,last=ls>=2u?1u:first;
     float vib=cz_native_vibrato(c,b),oct=(b[0]>>2)==1u?12.0f:(b[0]>>2)==2u?-12.0f:0.0f;
+    c->native_kf=c->native_kf>0.0f?c->native_kf+((float)v->note-c->native_kf)*0.135f:(float)v->note;
     for(uint32_t l=0;l<2u;l++){
         uint32_t src=ls==2u?0u:l,off=src*57u;
         uint32_t av=15u-(b[20u+off]>>4),al=b[16u+off]>>4;
@@ -110,8 +111,7 @@ static __attribute__((noinline)) void cz_render_reference(track_t *t,voice_t *v,
         uint32_t pv=15u-(b[54u+off]>>4),wv=15u-(b[37u+off]>>4);
         pitch*=1.0f-(float)((127u-v->vel)*pv)*(1.0f/(127.0f*15.0f));
         depth*=1.0f-(float)((127u-v->vel)*wv)*(1.0f/(127.0f*15.0f));
-        uint32_t kf=b[18u+off],kfnote=v->note>36u?v->note-36u:0u;
-        depth*=(!kf || !kfnote)?1.0f:96.0f/(float)(96u+kf*kfnote);
+        depth*=1.0f-(float)b[19u+off]*(1.0f/256.0f)*fm_clampf((c->native_kf-36.0f)*(1.0f/60.0f),0.0f,1.0f);
         float det=l?((float)b[3]+(float)(b[2]>>2)*(1.0f/64.0f))*(b[1]?-1.0f:1.0f):0.0f;
         float nt=fm_clampf((float)m->pitch16*(1.0f/16.0f)+oct+vib+pitch+det,0.0f,2047.0f/16.0f);
         cz_native_freq_t *f=&c->native_freq;
@@ -139,7 +139,7 @@ static __attribute__((noinline)) void cz_render_reference(track_t *t,voice_t *v,
             raw=(raw-c->native_dc[l])*0.5f;
             line[l]=raw*(amp[l][0]+step[l]*(float)i);
         }
-        float sample=first==last?line[first]:modulation==4u?line[0]*line[1]*2.0f:(line[0]+line[1])*0.5f;
+        float sample=first==last?line[first]:(line[0]+(modulation==4u?line[0]*line[1]*2.0f:line[1]))*0.5f;
         float gain=((float)m->amp0+(float)(m->amp1-m->amp0)*(float)i*(1.0f/CTL))*(1.0f/32768.0f);
         out[i]+=dith_cutf(sample*gain*(2.0f*VOICE_FS),i+(uint32_t)m->amp1);
     }

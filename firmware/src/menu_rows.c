@@ -29,7 +29,7 @@ enum { MI_COLOR, MI_FONT, MI_HOLD, MI_LIGHTS,
        MI_TRS, MI_VELOCITY,
 #endif
        MI_MIDI_KNOBS, MI_MIDI_MODE, MI_MIDI_LEARN, MI_MIDI_FORGET,
-       MI_CLICK, MI_CLICK_LEVEL, MI_COUNTIN, MI_PREVIEW, MI_ADD, MI_AUTOSAVE, MI_PICKER, MI_ACCEL, MI_HOME_SEL, MI_GLO_SEL, MI_TRACKS, MI_SCREEN, MI_PANEL, MI_ABOUT, MI_DESIGNER, MI_BACK,
+       MI_CLICK, MI_CLICK_LEVEL, MI_COUNTIN, MI_PREVIEW, MI_ADD, MI_AUTOSAVE, MI_AUTOSAVE_TIME, MI_PICKER, MI_ACCEL, MI_HOME_SEL, MI_GLO_SEL, MI_TRACKS, MI_SCREEN, MI_PANEL, MI_ABOUT, MI_DESIGNER, MI_BACK,
        MI_COUNT };
 static const char *const MI_NAME[MI_COUNT] = {"COLOR", "FONT", "HOLD",
 #if BOARD_SMK37
@@ -57,7 +57,7 @@ static const char *const MI_NAME[MI_COUNT] = {"COLOR", "FONT", "HOLD",
 #endif
                                               "MIDI KNOBS", "MIDI MODE", "MIDI LEARN", "FORGET LEARNED",
                                               "AUDIO CLICK", "CLICK LEVEL", "COUNT-IN", "NOTE PREVIEW", "CHORD ENTRY",
-                                              "AUTOSAVE", "PICKER POPUPS", "KNOB ACCEL", "HOME SELECT", "GLO SELECT", "UNUSED TRACKS", "SCREEN OFF", "CALIBRATION", "ABOUT", "SOUND DESIGNER", "BACK"};
+                                              "AUTOSAVE", "AUTOSAVE TIME", "PICKER POPUPS", "KNOB ACCEL", "HOME SELECT", "GLO SELECT", "UNUSED TRACKS", "SCREEN OFF", "CALIBRATION", "ABOUT", "SOUND DESIGNER", "BACK"};
 static const char *const MI_MIDI_KNOB_NAME[MK_PROFILES] = {"OFF", "GENERAL", "MINILAB"};
 #if BOARD_SMK37
 static const char *const SMK_VEL_NAME[4] = {"NORMAL", "SOFT", "HARD", "FIXED"};
@@ -183,7 +183,7 @@ static const uint8_t MR_N[MI_COUNT] = {                 /* the values a row has 
     [MI_TRS] = 2, [MI_VELOCITY] = 4,
 #endif
     [MI_MIDI_KNOBS] = MK_PROFILES, [MI_MIDI_MODE] = MK_MODES, [MI_CLICK] = 3, [MI_CLICK_LEVEL] = MR_PCT, [MI_COUNTIN] = 3,
-    [MI_PREVIEW] = 2, [MI_ADD] = 2, [MI_AUTOSAVE] = 2, [MI_PICKER] = 2, [MI_ACCEL] = 2, [MI_HOME_SEL] = HS_N,
+    [MI_PREVIEW] = 2, [MI_ADD] = 2, [MI_AUTOSAVE] = 2, [MI_AUTOSAVE_TIME] = 12, [MI_PICKER] = 2, [MI_ACCEL] = 2, [MI_HOME_SEL] = HS_N,
     [MI_GLO_SEL] = HS_N, [MI_TRACKS] = 2, [MI_SCREEN] = 5,
 };
 static uint32_t menu_kind(uint32_t i)
@@ -230,6 +230,7 @@ static uint32_t menu_get(uint32_t i)                    /* the row's value (MIDI
     case MI_PREVIEW: return settings_preview;
     case MI_ADD: return settings_chord_add;
     case MI_AUTOSAVE: return settings_autosave;
+    case MI_AUTOSAVE_TIME: return settings_autosave_seconds / 5u - 1u;   /* (5 .. 60 s, 5 a step) */
     case MI_PICKER: return !(PREF_BITS & PREF_PICK_OFF);
     case MI_ACCEL: return !(PREF_BITS & PREF_ACCEL_OFF);
     case MI_HOME_SEL: return menu_hs(home_select());
@@ -291,6 +292,7 @@ static void menu_put(uint32_t i, uint32_t v)            /* row i's value v (the 
     case MI_PREVIEW: settings_preview = (uint8_t)v; break;
     case MI_ADD: settings_chord_add = (uint8_t)v; break;
     case MI_AUTOSAVE: settings_autosave = (uint8_t)v; break;
+    case MI_AUTOSAVE_TIME: settings_autosave_seconds = (uint8_t)((v + 1u) * 5u); break;
     case MI_PICKER: PREF_BITS = (uint8_t)(v ? PREF_BITS & ~PREF_PICK_OFF : PREF_BITS | PREF_PICK_OFF); break;
     case MI_ACCEL: PREF_BITS = (uint8_t)(v ? PREF_BITS & ~PREF_ACCEL_OFF : PREF_BITS | PREF_ACCEL_OFF); break;
     case MI_HOME_SEL: HOME_SELECT = HS_ORDER[v]; break;
@@ -326,6 +328,10 @@ static const char *menu_value(uint32_t i, uint32_t v, char *b)
 #if BOARD_SMK37
     case MI_VELOCITY: return SMK_VEL_NAME[v % 4u];
 #endif
+    case MI_AUTOSAVE_TIME:
+        fmt_int(b, (v + 1u) * 5u);
+        str_cpy(b + str_len(b), " SEC", 5);
+        return b;
     case MI_MIDI_KNOBS: return MI_MIDI_KNOB_NAME[v % MK_PROFILES];
     case MI_MIDI_MODE: return MI_MIDI_MODE_NAME[v % MK_MODES];
     case MI_MIDI_LEARN:                                 /* how many controls are learned */

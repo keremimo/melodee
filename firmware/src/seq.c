@@ -178,7 +178,7 @@ static uint32_t kb_map(const track_t *t, uint32_t k)
  * (F13 wraps to 0), G01 = 4, H01 = 20. Return E01..H16 as 0..63; A..D are 64..127. */
 static uint32_t mpc_pad(uint32_t note) { return (note + 28u) & 127u; }
 
-/* A MIDI note into track t: WHITE and ALL map it as the keys (without the octave buttons).
+/* A MIDI note into track t: WHITE and ALL map it as the keys (without the octave buttons), OFF and SNAP move it by TRN.
  * MPC banks E..H play tracks 1..4, each pad 02 on DEG. Other banks / tracks are silent, kits too.
  * DRUM uses its finger-drumming layout; other kits and slices keep their own note map. KB_SILENT: none. */
 static uint32_t midi_map(const track_t *t, uint32_t note)
@@ -197,7 +197,7 @@ static uint32_t midi_map(const track_t *t, uint32_t note)
         return scale_map(t, (int32_t)note, 0);
     if (micro_active(t) && t->p[P_QUANT] == Q_SNAP)
         return micro_snap(t, (int32_t)note + t->p[P_TRANS]);
-    return note;
+    return (uint32_t)clamp((int32_t)note + t->p[P_TRANS], 0, 127);
 }
 
 #include "chord.c"

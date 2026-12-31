@@ -164,7 +164,8 @@ static void j106_note_on(mod_part_v3 *t, mod_voice_v3 *v)
         s->sub = (uint8_t)(md_noise32(&s->noise) & 1u);
         s->fresh = 1;
         /* A circuit's own noise starts a resonant filter even with the mixer shut; a -80 dB seed does it here and is
-         * otherwise inaudible. */
+         * otherwise inaudible. Past the threshold the filter is whistling already: j106_whistle, once its cutoff is
+         * known. */
         s->z[0] = 1e-4f;
     }
     s->stage = 1;                            /* a retrigger rises from where the envelope is */
@@ -231,6 +232,21 @@ static void j106_samples(j106_voice_t *restrict s, int32_t *restrict out, uint32
     s->phase = phase; s->sub = (uint8_t)sub; s->last_pcm = last;
 }
 
+/* A new voice whose resonance oscillates finds the filter at its full whistle, as the instrument's does: its filters
+ * run whether or not a key is down, and only the VCA opens. Grown from the seed it takes longer than a short envelope
+ * lasts, and RESO FUNK, which has no other source, was silent (#151). The limit's gain for a sine of amplitude a is
+ * 1 - a^2 / 9 and the oscillation holds where k times it is 4: nothing at the threshold, so the sound grows into it.
+ * The stages at the output's zero crossing: each one back is sqrt(2) louder and 45 degrees earlier, and an integrator's
+ * state is its output plus g times that a quarter cycle on. */
+static void j106_whistle(j106_voice_t *s, float k, float G)
+{
+    if (k <= 4.0f) return;
+    float a = 0.875f * 3.0f * fm_sqrtf(1.0f - 4.0f / k), g = a * G / (1.0f - G);
+    s->z[3] = g;
+    s->z[2] = a + g;
+    s->z[1] = 2.0f * a;
+    s->z[0] = 2.0f * (a - g);
+}
 static void j106_render(mod_part_v3 *t, mod_voice_v3 *v, int32_t *out, uint32_t n, const mod_vmod_v3 *m)
 {
     j106_voice_t *s = j106_voice(t, v);
@@ -261,7 +277,7 @@ static void j106_render(mod_part_v3 *t, mod_voice_v3 *v, int32_t *out, uint32_t 
     float common = (float)m->cutoff * (J106_SLIDER / 256.0f);
     float oct1 = r->cut + s->env * r->env_oct + r->lfo1 * r->lfo_oct + key + common;
     float g1 = j106_coeff(oct1);
-    if (s->fresh) { s->g = g1; s->fresh = 0; }
+    if (s->fresh) { s->g = g1; s->fresh = 0; j106_whistle(s, r->k, g1); }
     float a0 = (r->gate ? s->gate0 : s->env0) * r->level, a1 = (r->gate ? s->gate : s->env) * r->level;
     float m0 = (float)m->amp0 * (1.0f / 32768.0f), m1 = (float)m->amp1 * (1.0f / 32768.0f);
     const j106_kernel_t c = {

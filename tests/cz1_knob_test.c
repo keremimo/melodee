@@ -114,6 +114,62 @@ static int end_level(uint32_t id, const uint8_t *p)    /* the level of its envel
     return id >= LCZ_EBASE(0, 0) && id < LCZ_OLD_NP && k % 18u >= 8u && k % 18u < 16u && id - e - 8u == p[e + 17u];
 }
 
+/* #139: DCW key follow by the tone's table byte, RING with line 1 in the mix, no jump at a legato note */
+static void sounds_139(track_t *t)
+{
+    static const uint8_t KW[10] = {0, 31, 44, 57, 70, 83, 96, 111, 146, 255};
+    uint32_t ok = 1, i, k;
+    for (k = 0; k < 10u; k++) {
+        ok &= cz_native_follow(KW[k], 24.0f) == 1.0f && cz_native_follow(KW[k], 36.0f) == 1.0f;
+        for (i = 37; i < 128u; i++)
+            ok &= cz_native_follow(KW[k], (float)i) <= cz_native_follow(KW[k], (float)i - 1.0f) &&
+                  (!k || cz_native_follow(KW[k], (float)i) < cz_native_follow(KW[k - 1u], (float)i));
+    }
+    check("DCW key follow: none at C2 and below, more by the setting and the key", (int)ok);
+    check("DCW key follow: 5 leaves most of the depth at C4, 9 a sine at C7", cz_native_follow(83, 60.0f) > 0.85f &&
+          cz_native_follow(83, 96.0f) > 0.65f && cz_native_follow(255, 96.0f) < 0.005f);
+    /* RING, line 2 silent: line 1 alone, as 1+2' has it with line 2 silent */
+    uint8_t p[LCZ_PACKED];
+    host_preset(t, ENGI_CZ, 0);
+    cz_ed_decode(p, cz_patch_of(0)->raw);
+    rich_tone(p);
+    for (i = 0; i < 8u; i++) p[LCZ_EBASE(1, 2) + 8u + i] = 0;
+    lcz_sx_encode(p, cz_patch_of(0)->raw, 1);
+    render(t, ref);
+    p[LCZ_MOD] = 1;
+    lcz_sx_encode(p, cz_patch_of(0)->raw, 1);
+    render(t, out);
+    double e = 0;
+    for (i = 0; i < RENDER_N; i++) e += (double)ref[i] * ref[i];
+    check("RING keeps line 1 in the mix (line 2 silent: line 1 alone)", e > 1e6 && change_db() < -60);
+    /* LEGATO, every factory tone at key follow 9, E2 then E3: the change's steepest corner against the held notes' */
+    uint32_t bad = 0;
+    for (k = 1; k <= CZ_FACTORY_N; k++) {
+        float at = 0, held = 0;
+        host_tracks_init();
+        eng_state_reset();
+        host_preset(t, ENGI_CZ, k);
+        uint8_t *r = cz_patch_of(0)->raw;
+        r[18] = r[75] = 9; r[19] = r[76] = 255;
+        t->p[P_VOICE] = V_LEGATO;
+        t->p[P_GLIDE] = 0;
+        for (i = 0; i < 900u; i++) {
+            if (!i || i == 600u) input_on(t, i ? 52 : 40, 100);
+            memset(out + i * CTL, 0, CTL * sizeof *out);
+            mod_begin(t);
+            track_render(t, out + i * CTL, CTL);
+            if (mod.on) mod_end(t);
+        }
+        for (i = 300u * CTL; i < 900u * CTL - 1u; i++) {
+            float d = fabsf((float)out[i + 1u] - 2.0f * (float)out[i] + (float)out[i - 1u]);
+            if (i >= 600u * CTL - 2u && i <= 601u * CTL + 2u) at = d > at ? d : at;
+            else held = d > held ? d : held;
+        }
+        if (at > 1500.0f && at > 4.0f * held) { bad++; printf("cz1 knobs:   tone %u jumps: %.0f, held %.0f\n", k, at, held); }
+    }
+    check("LEGATO: a note over a held one never jumps the waveform", !bad);
+}
+
 int main(void)
 {
     track_t *t = &trk[0];
@@ -183,6 +239,7 @@ int main(void)
         check(what, !bad && n);
         dim_dead += n;
     }
+    sounds_139(t);
     printf("cz1 knob test %s (%u dim knobs checked)\n", fails ? "FAILED" : "passed", dim_dead);
     return fails != 0;
 }

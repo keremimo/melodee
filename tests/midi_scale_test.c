@@ -84,6 +84,14 @@ static int mapping_test(void)
     t->p[P_QUANT] = Q_SNAP;                           /* SNAP is the keys' mode: MIDI passes through */
     for (note = 0; note < 128u; note++) ok &= midi_map(t, note) == note;
     bad += check("OFF and SNAP: MIDI notes pass through", ok);
+    ok = 1;                                           /* #154: TRN moves MIDI IN as it moves the keys */
+    for (trans = -24; trans <= 24; trans += 7)
+        for (s = 0; s < 2u; s++) {
+            t->p[P_TRANS] = (int16_t)trans; t->p[P_QUANT] = s ? Q_SNAP : Q_OFF;
+            for (note = 0; note < 128u; note++) ok &= midi_map(t, note) == (uint32_t)clamp((int32_t)note + trans, 0, 127);
+        }
+    t->p[P_TRANS] = 0; t->p[P_QUANT] = Q_OFF;
+    bad += check("OFF and SNAP: TRN moves MIDI notes", ok);
     song.octave = 0;
     return bad;
 }

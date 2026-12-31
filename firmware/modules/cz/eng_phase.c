@@ -27,6 +27,7 @@ typedef struct {
     uint32_t vib_phase, vib_ticks, noise;
     float native_dc[2];
     cz_native_freq_t native_freq;
+    float native_kf;                       /* the note DCW key follow hears, on its way to the voice's; 0: none yet */
 } cz_voice_t;
 typedef struct { float rate[8], level[8]; uint8_t sustain, end; } cz_native_def_t;
 typedef struct {

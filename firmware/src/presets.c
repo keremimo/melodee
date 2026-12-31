@@ -5,7 +5,7 @@
  * (plen bytes: the Prophet's program as p5_patch_t, the CZ-1's tone, FM6's packed voice; 0 none). Built in (host
  * builds) from the engine's rows or its maker and the makers of the patches; a synth module's from its file
  * (module_presets.h: tools/mod_build.py wrote the makers' bytes there), its code loaded or not */
-#define PST_PATCH_MAX 160u                          /* the largest patch a preset carries (the CZ-1's tone) */
+#define PST_PATCH_MAX MOD3_PATCH_MAX                /* a preset's patch: any the ABI allows a synth */
 typedef struct {
     preset_t pr;
     char name[MOD_PST_NAME + 1u];
