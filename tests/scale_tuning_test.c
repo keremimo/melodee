@@ -62,7 +62,12 @@ static uint32_t old_entries_fingerprint(void)
                         fp_add((int32_t)kb_map(t, k));
                     for (uint32_t n = 0; n < 128u; n++) {
                         voice_t v = {0};
-                        fp_add((int32_t)midi_map(t, n));
+                        uint32_t mn = midi_map(t, n);
+                        if (q == Q_OFF || (q == Q_SNAP && !micro_active(t))) {   /* (#154: TRN moves MIDI IN here as the */
+                            assert(mn == (uint32_t)clamp((int32_t)n + TRANS[tr], 0, 127));   /* keys; it used to pass */
+                            mn = n;                                              /* the note through: hashed as then) */
+                        }
+                        fp_add((int32_t)mn);
                         voice_scale_pitch(t, &v, n);
                         fp_add(v.pitch16); fp_add(v.scale_fine);
                     }
