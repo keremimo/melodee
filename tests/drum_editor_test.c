@@ -127,6 +127,24 @@ static int order_and_lanes(void)
     step_history_end();step_history_finish();
     return bad;
 }
+/* #157: a tap on DRUM HIT is the step's own hit, so NOTES keeps the grid with its HIT and ACC */
+static int taps_keep_grid(void)
+{
+    int bad=0;kit(DK_909);recording_clear(TSEL);memset(TSEL->step,0,sizeof TSEL->step);step_history_clear();
+    scope(SC_PADHIT);step_history_sync();
+    cursor_set(0);pads_pick(D9_BD);pads_hit_key(0);step_history_end();step_history_finish();
+    cursor_set(4);pads_pick(D9_LT);pads_hit_key(0);step_history_end();step_history_finish();
+    cursor_set(8);pads_pick(D9_SD);pads_hit_key(1);step_history_end();step_history_finish();
+    bad+=check("taps write the steps, no recorded event",!notes_have_recording(TSEL) && TSEL->step[0].hit==1u<<DV_KICK && TSEL->step[4].n==1 && TSEL->step[4].note[0]==pads_note(TSEL,D9_LT) && (TSEL->step[8].acc>>DV_SNARE)&1u);
+    scope(SC_STEP);bad+=check("NOTES keeps the grid after them",grid_on());
+    scope(SC_PADHIT);bad+=check("an accent undoes on its own",step_history_apply(0) && !TSEL->step[8].hit && TSEL->step[4].n==1);
+    cursor_set(4);pads_pick(D9_LT);pads_hit_key(0);step_history_end();step_history_finish();
+    bad+=check("a second tap clears another pad's hit",!TSEL->step[4].n && !TSEL->step[4].hit);
+    cursor_set(0);pads_pick(D9_BD);pads_hit_edit(2,3);
+    bad+=check("PITCH still makes the hit an event of its own",notes_have_recording(TSEL) && pads_hit_selected()<RECORD_MAX);
+    step_history_end();step_history_finish();recording_clear(TSEL);memset(TSEL->step,0,sizeof TSEL->step);step_history_clear();
+    return bad;
+}
 static int corners909(void)
 {
     int bad=0;kit(DK_909);TSEL->p[P_E2]=0;trk_note_on(TSEL,38,100);float dark=drum909_of(TSEL)->d.bt[D9_SD].noise_decay;TSEL->p[P_E2]=127;trk_note_on(TSEL,38,100);
@@ -172,6 +190,6 @@ static int capacity_and_controls(void)
 }
 int main(void)
 {
-    int bad=voices909()+controls()+edits_and_store()+capacity_and_controls()+order_and_lanes()+corners909();
+    int bad=voices909()+controls()+edits_and_store()+capacity_and_controls()+order_and_lanes()+taps_keep_grid()+corners909();
     printf("DRUM EDITOR: %s\n",bad?"FAILED":"all passed");return bad!=0;
 }

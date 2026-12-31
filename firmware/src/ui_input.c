@@ -1258,11 +1258,27 @@ static void pads_hit_delete(void)
     if(!st->n && !st->hit && !remain)step_clear(st);
     step_history.recording_gen=recording_generation;ui.note_pick=0;ui.note_generation=recording_generation;fm1_irq_on();ui.force=1;ui_message("HIT CLEARED");
 }
+/* A tap's hit as the step's own, as the grid of NOTES writes it, where the step can hold it: the lane's own pad a lane
+ * hit (its accent too), another pad of the lane one of the step's notes at the step's velocity. A step of recorded notes,
+ * a full one, another pad's accent: 0, an event of its own (pads_hit_edit) */
+static int pads_hit_step(uint32_t note, uint32_t lane, uint32_t accent)
+{
+    step_t *st = &TSEL->step[ui.cursor];
+    int own = note == lane_note(TSEL, lane);
+    if ((st->flags & SF_RECORDED) || (!own && (accent || (st->time == ST_NOTE && st->n >= 4u))))
+        return 0;
+    if (own && accent) { grid_acc(TSEL, ui.cursor, lane, 1); return 1; }
+    if (own) { grid_hit(TSEL, ui.cursor, lane, 1); return 1; }
+    if (st->time != ST_NOTE) { step_clear(st); st->time = ST_NOTE; }
+    st->note[st->n++] = (uint8_t)note;
+    return 1;
+}
 static void pads_hit_key(uint32_t accent)
 {
     if(chain_busy() || live_rec_sel()){ui_message("STOP TO EDIT");return;}
     uint32_t sound=ui.pad%pads_count(TSEL),lane=pads_lane(TSEL, pads_note(TSEL,sound));
     if((pads_hit_selected()<RECORD_MAX || step_pad_note(TSEL,&TSEL->step[ui.cursor],sound)>=0) && !accent){pads_hit_delete();return;}
+    if(pads_hit_step(pads_note(TSEL,sound),lane,accent)){ui.note_pick=0;ui.force=1;notes_preview();return;}
     pads_hit_edit(2,0);
     if(accent){uint32_t i=pads_hit_selected();if(i<RECORD_MAX){fm1_irq_off();recording[i].vel=127;note_assign(&step_history.replacement,&recording[i]);TSEL->step[ui.cursor].acc|=(uint8_t)(1u<<lane);fm1_irq_on();}}
     notes_preview();

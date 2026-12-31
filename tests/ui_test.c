@@ -6312,7 +6312,7 @@ static int test_capture_undo(void)
             if (recorded) {                             /* DRUM HIT's kicks: a step that is a view of recorded notes */
                 ui.cursor = (uint8_t)i;
                 ui.pad = (uint8_t)pads_pad_of(TSEL, KICK);
-                pads_hit_key(0);
+                pads_hit_edit(2, 0);                    /* (an event: a tap alone is the step's own hit) */
                 step_history_finish();
             } else grid_hit(TSEL, i, 0, 1);             /* the grid's kicks */
         }
