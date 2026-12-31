@@ -7,7 +7,7 @@
  * USB HOST (the USB-C port hosts a USB-MIDI controller instead of talking to a computer; not saved; usb_host.c),
  * MIDI THRU (fm1-base: what comes in goes on out where it did not come from; platform/melodee_app.c midi_thru),
  * TRS MIDI OUT (SMK-37: the jack sends what USB MIDI sends; smk_midi_out.h),
- * AUTOSAVE (automatic project saves after five seconds stopped and untouched), HOME SELECT (what SELECT turns on HOME:
+ * AUTOSAVE (automatic project saves after AUTOSAVE TIME stopped and untouched), HOME SELECT (what SELECT turns on HOME:
  * ui.c HS_*), GLO SELECT (what SELECT turns with GLO held, on any page: the same choices), UNUSED TRACKS (SHOW:
  * Stage and MIXER keep a greyed "Add track" row for each place not in use; HIDE: the tracks in use only, ui.c
  * stage_rows),
@@ -202,7 +202,7 @@ static void draw_menu(void)
 #endif
     if (ui.menu == 4) { draw_mlearn_page(); return; }
     uint32_t i, pass, sig = ui.menu * 7u + ui.menu_sel * 131u + settings.palette * 1009u + settings.lowcut * 7919u +
-                            settings_hold * 3511u + settings_lights * 6151u + settings_autosave * 15485863u +
+                            settings_hold * 3511u + settings_lights * 6151u + settings_autosave * 15485863u + settings_autosave_seconds * 49999u +
                             settings_midi_knobs * 997u + settings_midi_knob_mode * 10007u +
 #if BOARD_SMK37
                             smk_vel_curve * 28657u +

@@ -12,6 +12,7 @@
  *          layers seen (ui_layer.c), 25 HOME SELECT (ui.c HOME_SELECT), 24 bits 1..4 GLO SELECT (ui.c GLO_SELECT), 24
  *          bit 5 UNUSED TRACKS HIDE (ui.c TRACKS_HIDE), 24 bit 6 TRS MIDI OUT OFF (SMK-37, ui.c TRS_OUT_OFF), 24 bit 7
  *          MIDI THRU ON (fm1-base, ui.c MIDI_THRU_ON)
+ *   row 1  16..19 tagged AUTOSAVE TIME (AS + version 1 + seconds), 20..23 MIDI knob preferences
  *   row 1  24..27 tagged CLICK LEVEL (CK + version 1 + percent); 28..31 mark validated Melodee settings (MDS + version 1)
  *   row 4  MIDI LEARN's table when bytes 28..31 hold its tag (midi_knobs.h)
  *   rows 5..7 MIDI LEARN's parameters when row 7's bytes 28..31 hold their tag (midi_knobs.h mparam_row)
